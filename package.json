@@ -1,0 +1,6 @@
+{
+  "name": "wahid-investments",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node tests/engine.test.mjs && node tests/storage.test.mjs" }
+}

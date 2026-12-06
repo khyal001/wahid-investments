@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#30344B">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="استثماراتي">
+  <meta name="description" content="لوحة شخصية لمتابعة جولات الاستثمار مع وحيد لخدمات الأعمال. البيانات محفوظة في جهازك فقط.">
+  <title>استثماراتي مع وحيد</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon-192.png" alt="" class="brand-icon" width="40" height="40">
+        <div>
+          <h1>استثماراتي مع وحيد</h1>
+          <p class="muted" id="today-label"></p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="theme-btn" aria-label="تغيير المظهر">◐</button>
+    </header>
+
+    <div id="banners" aria-live="polite"></div>
+
+    <noscript>
+      <div class="banner banner-danger">هذه اللوحة تحتاج تشغيل جافاسكربت. افتحها من أيقونة الشاشة الرئيسية أو من متصفح سفاري، لا من معاينة تطبيق الملفات.</div>
+    </noscript>
+
+    <main id="main">
+      <section id="summary" class="cards" aria-label="الملخص"></section>
+      <details id="more" class="panel more">
+        <summary>مؤشرات أخرى</summary>
+        <div id="more-body" class="more-grid"></div>
+      </details>
+
+      <section class="panel" aria-labelledby="chart-title">
+        <div class="section-head">
+          <h2 id="chart-title">تطور الاستثمار</h2>
+        </div>
+        <div id="chart"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="rounds-title">
+        <div class="section-head">
+          <h2 id="rounds-title">الجولات</h2>
+          <div class="chips" id="filters" role="group" aria-label="تصفية الجولات"></div>
+        </div>
+        <div id="rounds" class="round-list"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="outflows-title" id="outflows-section">
+        <div class="section-head">
+          <h2 id="outflows-title">مبالغ خرجت من الاستثمار</h2>
+        </div>
+        <p class="muted small">تُسجَّل فقط عندما تنفق أو تسحب جزءًا من الرصيد المتاح، حتى لا تفترض اللوحة وجود مال لم يعد موجودًا.</p>
+        <div id="outflows"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="data-title">
+        <div class="section-head">
+          <h2 id="data-title">النسخ الاحتياطي</h2>
+        </div>
+        <div id="data-panel"></div>
+      </section>
+
+      <footer class="footer muted small">
+        <p>بياناتك محفوظة في هذا الجهاز فقط، ولا تُرسل إلى أي مكان. الأرقام مشتقة من الجولات المسجلة، وليست قراءة لحسابك البنكي.</p>
+        <p>الإصدار <span id="app-version"></span></p>
+      </footer>
+    </main>
+
+    <button type="button" class="fab" id="new-round-btn">+ جولة جديدة</button>
+  </div>
+
+  <dialog id="sheet" class="sheet" aria-modal="true">
+    <div class="sheet-inner" id="sheet-body"></div>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

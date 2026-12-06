@@ -1,0 +1,314 @@
+// محرك الحساب: دوال خالصة لا تلمس الواجهة ولا التخزين، وتُختبر وحدها.
+// المدخلات المخزنة فقط: الجولات (مع حوالة الإغلاق إن وُجدت) والمبالغ الخارجة.
+// كل المؤشرات تُشتق من جديد عند كل استدعاء.
+
+import { addMonths, diffDays, isValidDate, formatDateAr } from './dates.js';
+import { expectedProfit } from './money.js';
+
+export const SCHEMA_VERSION = 1;
+
+export function emptyState() {
+  return { version: SCHEMA_VERSION, seq: 0, rounds: [], outflows: [] };
+}
+
+// ترتيب الأحداث في اليوم نفسه: الإغلاق أولًا، ثم المبالغ الخارجة، ثم الافتتاح.
+const ORDER = { close: 0, outflow: 1, open: 2 };
+
+function buildEvents(state) {
+  const events = [];
+  for (const r of state.rounds) {
+    events.push({ type: 'open', date: r.payDate, seq: r.seq, round: r });
+    if (r.close) events.push({ type: 'close', date: r.close.date, seq: r.seq, round: r });
+  }
+  for (const o of state.outflows) {
+    events.push({ type: 'outflow', date: o.date, seq: o.seq, outflow: o });
+  }
+  events.sort((a, b) =>
+    a.date < b.date ? -1 : a.date > b.date ? 1 :
+    ORDER[a.type] - ORDER[b.type] || a.seq - b.seq);
+  return events;
+}
+
+// الحساب الكامل. today بصيغة YYYY-MM-DD.
+export function compute(state, today) {
+  const errors = [];
+  let balance = 0;
+  let personal = 0;
+  let out = 0;
+  let realized = 0;
+  let losses = 0;
+  const funding = new Map(); // id -> { fromReturns, fromPocket }
+  const timeline = [];
+
+  for (const ev of buildEvents(state)) {
+    if (ev.type === 'open') {
+      const amount = ev.round.amount;
+      const fromReturns = Math.min(amount, balance);
+      const fromPocket = amount - fromReturns;
+      balance -= fromReturns;
+      personal += fromPocket;
+      funding.set(ev.round.id, { fromReturns, fromPocket });
+    } else if (ev.type === 'close') {
+      const result = ev.round.close.amount - ev.round.amount;
+      balance += ev.round.close.amount;
+      realized += result;
+      if (result < 0) losses += -result;
+    } else {
+      if (ev.outflow.amount > balance) {
+        errors.push({ code: 'outflow_exceeds_balance', id: ev.outflow.id, date: ev.date, balance, amount: ev.outflow.amount });
+      }
+      balance -= ev.outflow.amount;
+      out += ev.outflow.amount;
+    }
+    const current = currentInvested(state, ev.date);
+    const last = timeline[timeline.length - 1];
+    const point = { date: ev.date, personal, realized, current };
+    if (last && last.date === ev.date) timeline[timeline.length - 1] = point;
+    else timeline.push(point);
+  }
+
+  const rounds = state.rounds.map((r) => deriveRound(r, funding.get(r.id), today));
+  const openRounds = rounds.filter((r) => !r.closed);
+  const current = openRounds.reduce((s, r) => s + r.amount, 0);
+  const openFromReturns = openRounds.reduce((s, r) => s + r.funding.fromReturns, 0);
+  const openFromPocket = openRounds.reduce((s, r) => s + r.funding.fromPocket, 0);
+  const expectedOpenProfit = openRounds.reduce((s, r) => s + r.expectedProfit, 0);
+  const overdueCount = openRounds.filter((r) => r.status === 'overdue').length;
+
+  const exposed = Math.max(0, personal - balance - out);
+  const surplus = Math.max(0, balance + out - personal);
+  const balanced = personal + realized === current + balance + out;
+  if (!balanced) errors.push({ code: 'unbalanced' });
+
+  return {
+    totals: {
+      personal, realized, losses, balance, out, current,
+      openFromReturns, openFromPocket, exposed, surplus,
+      expectedOpenProfit, overdueCount,
+      openCount: openRounds.length, roundCount: rounds.length,
+      coverage: personal > 0 ? Math.min(1, (personal - exposed) / personal) : 0,
+    },
+    rounds,
+    timeline,
+    errors,
+    ok: errors.length === 0,
+  };
+}
+
+// الرصيد المتاح بعد كل الأحداث حتى نهاية تاريخ معين (لمعاينة تمويل جولة جديدة بهذا التاريخ).
+export function balanceAt(state, date) {
+  let balance = 0;
+  for (const ev of buildEvents(state)) {
+    if (ev.date > date) break;
+    if (ev.type === 'open') balance -= Math.min(ev.round.amount, balance);
+    else if (ev.type === 'close') balance += ev.round.close.amount;
+    else balance -= ev.outflow.amount;
+  }
+  return balance;
+}
+
+function currentInvested(state, date) {
+  // مجموع مبالغ الجولات المفتوحة في نهاية تاريخ معين (للرسم البياني).
+  let sum = 0;
+  for (const r of state.rounds) {
+    if (r.payDate <= date && !(r.close && r.close.date <= date)) sum += r.amount;
+  }
+  return sum;
+}
+
+function deriveRound(r, funding, today) {
+  const exp = expectedProfit(r.amount, r.rate);
+  const dueDate = addMonths(r.payDate, r.months);
+  const closed = !!r.close;
+  const base = {
+    ...r,
+    funding: funding || { fromReturns: 0, fromPocket: r.amount },
+    expectedProfit: exp,
+    expectedReturn: r.amount + exp,
+    dueDate,
+    closed,
+  };
+  if (closed) {
+    const result = r.close.amount - r.amount;
+    const lateness = diffDays(dueDate, r.close.date);
+    return {
+      ...base,
+      status: 'closed',
+      result,
+      diffVsExpected: result - exp,
+      actualDays: diffDays(r.payDate, r.close.date),
+      overdueDays: Math.max(0, lateness),
+      earlyDays: Math.max(0, -lateness),
+    };
+  }
+  const toDue = diffDays(today, dueDate);
+  return {
+    ...base,
+    status: toDue < 0 ? 'overdue' : 'active',
+    remainingDays: Math.max(0, toDue),
+    overdueDays: Math.max(0, -toDue),
+    elapsedDays: Math.max(0, diffDays(r.payDate, today)),
+  };
+}
+
+// ===== التحقق من المدخلات =====
+
+export function validateRoundInput(input, today) {
+  const errors = {};
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) errors.amount = 'أدخل مبلغًا أكبر من صفر، بحد أقصى منزلتين عشريتين.';
+  if (!Number.isSafeInteger(input.rate) || input.rate < 0) errors.rate = 'أدخل نسبة صفر أو أكبر، بحد أقصى منزلتين عشريتين.';
+  if (!Number.isInteger(input.months) || input.months < 1 || input.months > 60) errors.months = 'المدة عدد صحيح من 1 إلى 60 شهرًا.';
+  if (!isValidDate(input.payDate)) errors.payDate = 'اختر تاريخ دفع صحيحًا.';
+  else if (input.payDate > today) errors.payDate = 'تاريخ الدفع لا يكون بعد اليوم.';
+  if (input.name && input.name.length > 60) errors.name = 'اسم الباقة لا يتجاوز 60 حرفًا.';
+  if (input.note && input.note.length > 500) errors.note = 'الملاحظة لا تتجاوز 500 حرف.';
+  return errors;
+}
+
+export function validateCloseInput(input, round, today) {
+  const errors = {};
+  if (!Number.isSafeInteger(input.amount) || input.amount < 0) errors.amount = 'أدخل مبلغ الحوالة، ويُقبل الصفر للخسارة الكاملة.';
+  if (!isValidDate(input.date)) errors.date = 'اختر تاريخ تحويل صحيحًا.';
+  else if (input.date < round.payDate) errors.date = 'تاريخ التحويل لا يكون قبل تاريخ دفع الجولة.';
+  else if (input.date > today) errors.date = 'تاريخ التحويل لا يكون بعد اليوم.';
+  return errors;
+}
+
+export function validateOutflowInput(input, today) {
+  const errors = {};
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) errors.amount = 'أدخل مبلغًا أكبر من صفر.';
+  if (!isValidDate(input.date)) errors.date = 'اختر تاريخًا صحيحًا.';
+  else if (input.date > today) errors.date = 'التاريخ لا يكون بعد اليوم.';
+  return errors;
+}
+
+// ===== عمليات تغيير الحالة: ترجع حالة جديدة ولا تعدّل الأصل =====
+
+function nextSeq(state) {
+  return state.seq + 1;
+}
+
+function newId(prefix, seq) {
+  return `${prefix}${seq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function addRound(state, input) {
+  const seq = nextSeq(state);
+  const round = {
+    id: newId('r', seq), seq,
+    name: input.name || '', note: input.note || '',
+    amount: input.amount, rate: input.rate, payDate: input.payDate, months: input.months,
+    close: null,
+  };
+  return { ...state, seq, rounds: [...state.rounds, round] };
+}
+
+export function updateRound(state, id, input) {
+  return {
+    ...state,
+    rounds: state.rounds.map((r) => (r.id === id ? {
+      ...r,
+      name: input.name || '', note: input.note || '',
+      amount: input.amount, rate: input.rate, payDate: input.payDate, months: input.months,
+    } : r)),
+  };
+}
+
+export function closeRound(state, id, close) {
+  return {
+    ...state,
+    rounds: state.rounds.map((r) => (r.id === id ? { ...r, close: { amount: close.amount, date: close.date } } : r)),
+  };
+}
+
+export function reopenRound(state, id) {
+  return { ...state, rounds: state.rounds.map((r) => (r.id === id ? { ...r, close: null } : r)) };
+}
+
+export function deleteRound(state, id) {
+  return { ...state, rounds: state.rounds.filter((r) => r.id !== id) };
+}
+
+export function addOutflow(state, input) {
+  const seq = nextSeq(state);
+  const outflow = { id: newId('o', seq), seq, amount: input.amount, date: input.date, note: input.note || '' };
+  return { ...state, seq, outflows: [...state.outflows, outflow] };
+}
+
+export function deleteOutflow(state, id) {
+  return { ...state, outflows: state.outflows.filter((o) => o.id !== id) };
+}
+
+// يقارن المؤشرات الرئيسية قبل التغيير وبعده لعرض أثره.
+const IMPACT_KEYS = [
+  ['personal', 'التمويل الشخصي'],
+  ['exposed', 'رأس المال المكشوف'],
+  ['realized', 'صافي الربح المحقق'],
+  ['balance', 'الرصيد المتاح'],
+  ['current', 'الاستثمار الجاري'],
+];
+
+export function impactOf(before, after) {
+  const changes = [];
+  for (const [key, label] of IMPACT_KEYS) {
+    if (before.totals[key] !== after.totals[key]) {
+      changes.push({ key, label, from: before.totals[key], to: after.totals[key] });
+    }
+  }
+  return changes;
+}
+
+// ===== فحص بنية البيانات (للاستعادة والتحميل) =====
+
+export function checkStateShape(data) {
+  const problems = [];
+  if (!data || typeof data !== 'object') return ['الملف لا يحتوي بيانات صالحة.'];
+  if (data.version !== SCHEMA_VERSION) problems.push(`إصدار البيانات غير مدعوم: ${data.version}`);
+  if (!Number.isInteger(data.seq) || data.seq < 0) problems.push('رقم التسلسل غير صالح.');
+  if (!Array.isArray(data.rounds) || !Array.isArray(data.outflows)) {
+    problems.push('قوائم الجولات أو المبالغ الخارجة مفقودة.');
+    return problems;
+  }
+  const ids = new Set();
+  const seqs = new Set();
+  data.rounds.forEach((r, i) => {
+    const n = i + 1;
+    if (!r || typeof r.id !== 'string' || ids.has(r.id)) problems.push(`الجولة ${n}: معرّف مفقود أو مكرر.`);
+    else ids.add(r.id);
+    if (!Number.isInteger(r.seq) || seqs.has(r.seq)) problems.push(`الجولة ${n}: تسلسل غير صالح.`); else seqs.add(r.seq);
+    if (!Number.isSafeInteger(r.amount) || r.amount <= 0) problems.push(`الجولة ${n}: مبلغ غير صالح.`);
+    if (!Number.isSafeInteger(r.rate) || r.rate < 0) problems.push(`الجولة ${n}: نسبة غير صالحة.`);
+    if (!Number.isInteger(r.months) || r.months < 1 || r.months > 60) problems.push(`الجولة ${n}: مدة غير صالحة.`);
+    if (!isValidDate(r.payDate)) problems.push(`الجولة ${n}: تاريخ دفع غير صالح.`);
+    if (typeof r.name !== 'string' || typeof r.note !== 'string') problems.push(`الجولة ${n}: نصوص غير صالحة.`);
+    if (r.close !== null) {
+      if (!r.close || !Number.isSafeInteger(r.close.amount) || r.close.amount < 0) problems.push(`الجولة ${n}: مبلغ حوالة غير صالح.`);
+      if (!r.close || !isValidDate(r.close.date)) problems.push(`الجولة ${n}: تاريخ تحويل غير صالح.`);
+      else if (isValidDate(r.payDate) && r.close.date < r.payDate) problems.push(`الجولة ${n}: تاريخ التحويل قبل تاريخ الدفع.`);
+    }
+  });
+  data.outflows.forEach((o, i) => {
+    const n = i + 1;
+    if (!o || typeof o.id !== 'string' || ids.has(o.id)) problems.push(`المبلغ الخارج ${n}: معرّف مفقود أو مكرر.`);
+    else ids.add(o.id);
+    if (!Number.isInteger(o.seq) || seqs.has(o.seq)) problems.push(`المبلغ الخارج ${n}: تسلسل غير صالح.`); else seqs.add(o.seq);
+    if (!Number.isSafeInteger(o.amount) || o.amount <= 0) problems.push(`المبلغ الخارج ${n}: مبلغ غير صالح.`);
+    if (!isValidDate(o.date)) problems.push(`المبلغ الخارج ${n}: تاريخ غير صالح.`);
+    if (typeof o.note !== 'string') problems.push(`المبلغ الخارج ${n}: ملاحظة غير صالحة.`);
+  });
+  const maxSeq = Math.max(0, ...seqs);
+  if (Number.isInteger(data.seq) && data.seq < maxSeq) problems.push('رقم التسلسل أقل من تسلسل العناصر.');
+  return problems;
+}
+
+// فحص شامل: البنية ثم الحساب (المبالغ الخارجة ومعادلة التوازن).
+export function fullCheck(data, today) {
+  const shape = checkStateShape(data);
+  if (shape.length) return { ok: false, problems: shape };
+  const result = compute(data, today);
+  const problems = result.errors.map((e) =>
+    e.code === 'outflow_exceeds_balance'
+      ? `مبلغ خارج بتاريخ ${formatDateAr(e.date)} أكبر من الرصيد المتاح في ذلك التاريخ.`
+      : 'معادلة التوازن غير متحققة.');
+  return { ok: problems.length === 0, problems, result };
+}
