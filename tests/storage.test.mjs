@@ -119,5 +119,42 @@ test('نسخة فيها عناصر فارغة تُرفض برسالة ولا ت�
   assert.deepEqual(loadState(st, TODAY).state, data);
 });
 
+test('بيانات محفوظة تالفة عند بدء التطبيق: تُقفل ولا تُستبدل', () => {
+  const KEY = 'wahid-investments:data';
+  for (const raw of ['{غير صالح', JSON.stringify({ version: 1, seq: 1, rounds: [null], outflows: [] }), JSON.stringify({ version: 1, seq: 1, rounds: 'x', outflows: [] })]) {
+    const st = fakeStorage();
+    st._map.set(KEY, raw);
+    const loaded = loadState(st, TODAY);
+    assert.equal(loaded.locked, true);
+    assert.equal(loaded.raw, raw);
+    assert.ok(loaded.problems.length > 0);
+    assert.deepEqual(loaded.state, emptyState());
+    assert.equal(st._map.get(KEY), raw); // لم يُمس النص الأصلي
+  }
+});
+
+test('الاستعادة فوق بيانات تالفة تحفظ النص التالف في النسخة السابقة', () => {
+  const st = fakeStorage();
+  st._map.set('wahid-investments:data', '{تالف');
+  const data = sample();
+  assert.equal(restoreBackup(st, data).ok, true);
+  assert.equal(st._map.get('wahid-investments:previous'), '{تالف');
+  assert.equal(loadState(st, TODAY).locked, false);
+  // التراجع إلى نسخة تالفة يُرفض ولا يغيّر البيانات
+  assert.equal(undoRestore(st, TODAY).ok, false);
+  assert.deepEqual(loadState(st, TODAY).state, data);
+});
+
+test('بيانات غير متوازنة لكن سليمة البنية: تُعرض ولا تُقفل', () => {
+  const st = fakeStorage();
+  let s = addRound(emptyState(), { amount: 100000, rate: 0, payDate: '2026-01-01', months: 1 });
+  s = { ...s, seq: 2, outflows: [{ id: 'o2', seq: 2, amount: 50000, date: '2026-01-02', note: '' }] };
+  st._map.set('wahid-investments:data', JSON.stringify(s));
+  const loaded = loadState(st, TODAY);
+  assert.equal(loaded.locked, false);
+  assert.ok(loaded.problems.length > 0);
+  assert.equal(loaded.state.rounds.length, 1);
+});
+
 console.log(`\nالنتيجة: ${passed} ناجح، ${failures.length} فاشل`);
 if (failures.length) process.exit(1);

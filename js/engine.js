@@ -191,6 +191,19 @@ function deriveRound(r, funding, today) {
   };
 }
 
+// حالة رقم «الربح والخسارة» لجملة البطاقة الرئيسية.
+// عند السالب نفصل الخسارة الفعلية (من جولات مغلقة) عن رأس المال الذي لم يرجع بعد.
+export function netStatus(t) {
+  if (t.roundCount === 0) return { kind: 'empty' };
+  if (t.net > 0) return { kind: 'profit' };
+  if (t.net === 0) return { kind: 'even' };
+  const negative = -t.net;
+  if (t.allClosed) return { kind: 'loss', loss: negative, pending: 0 };
+  const loss = Math.min(negative, Math.max(0, -t.realized));
+  if (loss === 0) return { kind: 'pending', loss: 0, pending: negative };
+  return { kind: 'mixed', loss, pending: negative - loss };
+}
+
 // ===== التحقق من المدخلات =====
 
 export function validateRoundInput(input, today) {

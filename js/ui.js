@@ -1,6 +1,7 @@
 // أدوات العرض. كل النصوص تُكتب عبر textContent، فلا تُفسَّر أي ملاحظة كشيفرة.
 import { formatMoney, formatRate } from './money.js';
 import { formatDateAr } from './dates.js';
+import { netStatus } from './engine.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -80,12 +81,15 @@ export function signedMoney(v) {
 export function renderSummary(container, res) {
   const t = res.totals;
   const pct = Math.round(t.coverage * 100);
-  let caption;
-  if (t.personal === 0 && t.roundCount === 0) caption = 'سجّل أول جولة لتبدأ المتابعة.';
-  else if (t.net < 0 && t.allClosed) caption = 'خسارة فعلية: أُغلقت الجولات ولم يرجع هذا المبلغ.';
-  else if (t.net < 0) caption = 'ليست خسارة، بل جزء من رأس مالك لم يرجع إليك بعد.';
-  else if (t.net === 0) caption = 'استرددت رأس مالك بالضبط، ولا ربح بعد.';
-  else caption = 'استرددت رأس مالك كاملًا، وهذا ربحك الصافي.';
+  const st = netStatus(t);
+  const caption = {
+    empty: 'سجّل أول جولة لتبدأ المتابعة.',
+    profit: 'استرددت رأس مالك كاملًا، وهذا ربحك الصافي.',
+    even: 'استرددت رأس مالك بالضبط، ولا ربح بعد.',
+    loss: 'خسارة فعلية: أُغلقت الجولات ولم يرجع هذا المبلغ.',
+    pending: 'ليست خسارة، بل جزء من رأس مالك لم يرجع إليك بعد.',
+    mixed: `منها خسارة فعلية ${formatMoney(st.loss)} من جولات مغلقة، و${formatMoney(st.pending)} من رأس مالك لم يرجع بعد.`,
+  }[st.kind];
 
   container.replaceChildren(
     h('div', { class: 'card hero' },
@@ -111,7 +115,7 @@ export function renderSummary(container, res) {
       h('span', { class: 'card-label' }, 'في حسابك الشخصي'),
       h('span', { class: 'card-value' }, money(t.balance)),
       h('span', { class: 'card-note' }, t.balance > 0
-        ? `حوالات وصلتك ولم تدخلها في جولة. منها أرباح ${formatMoney(t.profitInHand)}، ورأس مال مسترد ${formatMoney(t.capitalInHand)}.`
+        ? `حوالات وصلتك ولم تدخلها في جولة، منها أرباح ${formatMoney(t.profitInHand)}، ورأس مال مسترد ${formatMoney(t.capitalInHand)}. اللوحة لا تعرف ما صرفته منها.`
         : 'حوالات وصلتك ولم تدخلها في جولة.')),
   );
 }

@@ -15,7 +15,7 @@ import {
   renderRounds, renderOutflows, roundNumbers, roundTitle, toast, fundingText,
 } from './ui.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
@@ -25,16 +25,20 @@ const store = canStore ? window.localStorage : memoryStore;
 const NO_STORAGE_MSG = 'المتصفح يمنع الحفظ في هذا الجهاز، لذلك أُوقف التسجيل حتى لا تضيع بياناتك. افتح اللوحة من أيقونة الشاشة الرئيسية، أو أوقف وضع التصفح الخاص.';
 
 // يمنع أي تسجيل أو تعديل إذا كان الحفظ الدائم غير متاح.
-function requireStorage() {
-  if (canStore) return true;
-  toast(NO_STORAGE_MSG);
-  return false;
+function requireStorage({ allowLocked = false } = {}) {
+  if (!canStore) { toast(NO_STORAGE_MSG); return false; }
+  if (locked && !allowLocked) { toast(LOCKED_MSG); return false; }
+  return true;
 }
 
 let today = todayLocal();
 const loaded = loadState(store, today);
 let state = loaded.state;
 let loadProblems = loaded.problems;
+// بيانات محفوظة تالفة: نمنع الحفظ حتى لا تُستبدل، ونحتفظ بنصها الأصلي لنسخه.
+let locked = loaded.locked;
+const corruptRaw = loaded.raw || '';
+const LOCKED_MSG = 'البيانات المحفوظة تالفة، لذلك أُوقف التسجيل حتى لا تُمسح. استعد نسخة احتياطية سليمة، أو انسخ النص الأصلي واحتفظ به.';
 let meta = loadMeta(store);
 let prefs = loadPrefs(store);
 let filter = 'all';
@@ -50,6 +54,18 @@ function render() {
   $('#app-version').textContent = APP_VERSION;
   const res = compute(state, today);
   renderBanners(res);
+  if (locked) {
+    // بيانات تالفة: لا نعرض أرقامًا صفرية قد توحي بأنه لا توجد جولات.
+    $('#summary').replaceChildren(h('div', { class: 'card', style: 'grid-column:1/-1' },
+      h('span', { class: 'card-label' }, 'تعذر عرض المؤشرات'),
+      h('span', { class: 'card-note' }, 'البيانات المحفوظة تالفة. استعد نسخة احتياطية سليمة من قسم النسخ الاحتياطي.')));
+    $('#more').hidden = true;
+    $('#chart').replaceChildren();
+    $('#rounds').replaceChildren(h('p', { class: 'empty' }, 'لا يمكن عرض الجولات حتى تُستعاد نسخة سليمة.'));
+    $('#outflows-section').hidden = true;
+    renderDataPanel();
+    return;
+  }
   if (res.ok) {
     renderSummary($('#summary'), res);
     renderMore($('#more-body'), res, meta);
@@ -88,7 +104,11 @@ function banner(kind, text, actions = []) {
 function renderBanners(res) {
   const list = [];
   if (!canStore) list.push(banner('danger', NO_STORAGE_MSG));
-  if (loadProblems.length) list.push(banner('danger', `توجد مشكلة في البيانات المحفوظة: ${loadProblems.join(' ')}`));
+  if (locked) {
+    list.push(banner('danger', `${LOCKED_MSG} التفاصيل: ${loadProblems.slice(0, 4).join(' ')}`, [
+      h('button', { type: 'button', class: 'btn', onclick: copyBackupText }, 'نسخ النص الأصلي'),
+    ]));
+  } else if (loadProblems.length) list.push(banner('danger', `توجد مشكلة في البيانات المحفوظة: ${loadProblems.join(' ')}`));
   if (!res.ok && !loadProblems.length) list.push(banner('danger', 'اختل توازن الحسابات، لذلك أُخفيت المؤشرات حتى لا تظهر أرقام غير صحيحة.'));
   if (updateWaiting) {
     list.push(banner('', 'نسخة جديدة من اللوحة جاهزة. بياناتك لن تتأثر.', [
@@ -116,6 +136,7 @@ function renderBanners(res) {
 // كل تغيير يمر من هنا: فحص كامل أولًا، ثم الحفظ، ثم العرض.
 function commit(next, message) {
   if (!canStore) return [NO_STORAGE_MSG];
+  if (locked) return [LOCKED_MSG];
   const check = fullCheck(next, today);
   if (!check.ok) return check.problems;
   try {
@@ -430,8 +451,17 @@ function backupFileName() {
   return `wahid-investments-${today}.json`;
 }
 
+// عند تلف البيانات يُصدَّر النص الأصلي كما هو، ولا يُعدّ ذلك نسخة احتياطية سليمة.
+function backupText() {
+  return locked ? corruptRaw : exportPayload(state, today);
+}
+function noteBackedUp() {
+  if (locked) return;
+  try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
+}
+
 async function exportBackup() {
-  const text = exportPayload(state, today);
+  const text = backupText();
   const file = new File([text], backupFileName(), { type: 'application/json' });
   try {
     let msg;
@@ -447,7 +477,7 @@ async function exportBackup() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
     }
-    try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
+    noteBackedUp();
     render();
     toast(msg);
   } catch (e) {
@@ -457,10 +487,10 @@ async function exportBackup() {
 }
 
 async function copyBackupText() {
-  const text = exportPayload(state, today);
+  const text = backupText();
   try {
     await navigator.clipboard.writeText(text);
-    markBackedUp(store, today);
+    noteBackedUp();
     render();
     toast('نُسخت البيانات. الصقها في الملاحظات أو أي مكان آمن.');
   } catch {
@@ -469,7 +499,7 @@ async function copyBackupText() {
       h('p', { class: 'small muted' }, 'حدد النص كاملًا وانسخه، ثم الصقه في مكان آمن.'),
       h('div', { class: 'field' }, h('textarea', { readonly: true, style: 'min-height:200px', onfocus: (e) => e.target.select() }, text)),
       h('div', { class: 'btn-row' },
-        h('button', { type: 'button', class: 'btn', onclick: () => { markBackedUp(store, today); render(); closeSheet(); } }, 'نسختها'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { noteBackedUp(); render(); closeSheet(); } }, 'نسختها'),
         h('button', { type: 'button', class: 'btn secondary', onclick: closeSheet }, 'إغلاق')));
   }
 }
@@ -495,10 +525,10 @@ function previewRestore(text) {
     h('p', { class: 'small muted' }, 'ستحل هذه النسخة محل بياناتك الحالية. تُحفظ نسختك الحالية تلقائيًا، ويمكنك التراجع مرة واحدة.'),
     h('div', { class: 'btn-row' },
       h('button', { type: 'button', class: 'btn', onclick: () => {
-        if (!requireStorage()) return;
+        if (!requireStorage({ allowLocked: true })) return;
         const res = restoreBackup(store, parsed.data);
         if (!res.ok) { toast(res.problems.join(' ')); return; }
-        state = parsed.data; loadProblems = [];
+        state = parsed.data; loadProblems = []; locked = false;
         try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
         closeSheet(); render(); toast('استُعيدت البيانات');
       } }, 'استعادة'),
@@ -544,7 +574,7 @@ function confirmUndoRestore() {
       h('button', { type: 'button', class: 'btn', onclick: () => {
         const res = undoRestore(store, today);
         if (!res.ok) { toast(res.problems.join(' ')); return; }
-        state = res.data; closeSheet(); render(); toast('تم التراجع');
+        state = res.data; loadProblems = []; locked = false; closeSheet(); render(); toast('تم التراجع');
       } }, 'تراجع'),
       h('button', { type: 'button', class: 'btn secondary', onclick: closeSheet }, 'إلغاء')));
 }

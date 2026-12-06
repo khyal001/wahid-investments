@@ -1,5 +1,5 @@
 // التخزين المحلي والنسخ الاحتياطي. لا شيء هنا يغادر الجهاز.
-import { emptyState, fullCheck, SCHEMA_VERSION } from './engine.js';
+import { emptyState, fullCheck, checkStateShape, SCHEMA_VERSION } from './engine.js';
 
 const KEY = 'wahid-investments:data';
 const PREV_KEY = 'wahid-investments:previous'; // نسخة سليمة قبل آخر استعادة
@@ -25,16 +25,28 @@ export function migrate(data) {
   return data; // يرفضه الفحص إن كان إصداره غير معروف
 }
 
+// تحميل البيانات المحفوظة. إذا كانت تالفة لا تُستخدم ولا تُستبدل:
+// تُرجع حالة فارغة للعرض فقط مع locked = true والنص الأصلي في raw، فتمنع الواجهة أي حفظ
+// حتى تُستعاد نسخة سليمة (والاستعادة نفسها تحفظ النص الأصلي في النسخة السابقة).
 export function loadState(storage, today) {
-  const raw = storage.getItem(KEY);
-  if (!raw) return { state: emptyState(), problems: [] };
+  let raw;
   try {
-    const data = migrate(JSON.parse(raw));
-    const check = fullCheck(data, today);
-    return check.ok ? { state: data, problems: [] } : { state: data, problems: check.problems };
+    raw = storage.getItem(KEY);
   } catch {
-    return { state: emptyState(), problems: ['تعذرت قراءة البيانات المحفوظة.'], corrupt: raw };
+    return { state: emptyState(), problems: ['تعذرت قراءة البيانات المحفوظة.'], locked: true, raw: null };
   }
+  if (!raw) return { state: emptyState(), problems: [], locked: false };
+  let data;
+  try {
+    data = migrate(JSON.parse(raw));
+  } catch {
+    return { state: emptyState(), problems: ['البيانات المحفوظة تالفة ولا يمكن قراءتها.'], locked: true, raw };
+  }
+  const shape = checkStateShape(data);
+  if (shape.length) return { state: emptyState(), problems: shape, locked: true, raw };
+  const check = fullCheck(data, today);
+  // بنية سليمة لكن الحساب غير متوازن: تُعرض الجولات ويُرفض أي تغيير لا يصلح المشكلة.
+  return check.ok ? { state: data, problems: [], locked: false } : { state: data, problems: check.problems, locked: false };
 }
 
 // يحفظ السجل المالي. إذا فشل الحفظ يُرمى خطأ ولا يُعتمد التغيير.
@@ -115,7 +127,11 @@ export function undoRestore(storage, today) {
   if (!prev) return { ok: false, problems: ['لا توجد نسخة سابقة.'] };
   const check = parseBackup(prev, today);
   if (!check.ok) return check;
-  storage.setItem(KEY, prev);
-  storage.removeItem(PREV_KEY);
+  try {
+    storage.setItem(KEY, prev);
+  } catch {
+    return { ok: false, problems: ['تعذر الحفظ في الجهاز، وبقيت البيانات الحالية كما هي.'] };
+  }
+  try { storage.removeItem(PREV_KEY); } catch { /* بقاء النسخة السابقة لا يضر */ }
   return { ok: true, data: check.data };
 }

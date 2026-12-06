@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   emptyState, compute, addRound, closeRound, addOutflow, deleteRound, updateRound,
   validateRoundInput, validateCloseInput, fullCheck, impactOf, checkStateShape, positionAt,
-  splitFunding, MAX_AMOUNT, MAX_RATE,
+  splitFunding, MAX_AMOUNT, MAX_RATE, netStatus,
 } from '../js/engine.js';
 import { addMonths, diffDays } from '../js/dates.js';
 import { parseMoney, parseRate, expectedProfit, formatMoney } from '../js/money.js';
@@ -446,6 +446,33 @@ test('31. معادلة التوازن ومجموع مصادر التمويل ف�
   const t = res.totals;
   assert.equal(t.profitInHand + t.capitalInHand, t.balance);
   assert.equal(t.capitalAtWahid + t.profitAtWahid, t.current);
+});
+
+test('32. جملة البطاقة الرئيسية: خسارة فعلية مع رأس مال لم يرجع', () => {
+  // جولة مغلقة بخسارة 200، وجولة مفتوحة بـ 500
+  const { s } = build([
+    { open: 1000, date: '2026-01-01' },
+    { round: 0, close: 800, date: '2026-03-01' },
+    { open: 500, date: '2026-03-05' },
+  ]);
+  const t = compute(s, TODAY).totals;
+  assert.equal(t.net, R(-700));
+  assert.deepEqual(netStatus(t), { kind: 'mixed', loss: R(200), pending: R(500) });
+  // كل الجولات مغلقة بخسارة
+  const { s: s2 } = build([{ open: 1000, date: '2026-01-01' }, { round: 0, close: 800, date: '2026-03-01' }]);
+  assert.deepEqual(netStatus(compute(s2, TODAY).totals), { kind: 'loss', loss: R(200), pending: 0 });
+  // جولة مفتوحة فقط
+  const { s: s3 } = build([{ open: 1000, date: '2026-01-01' }]);
+  assert.deepEqual(netStatus(compute(s3, TODAY).totals), { kind: 'pending', loss: 0, pending: R(1000) });
+  // خسارة في جولة وربح أكبر في أخرى: لا خسارة صافية
+  const { s: s4 } = build([
+    { open: 1000, date: '2026-01-01' }, { round: 0, close: 800, date: '2026-02-01' },
+    { open: 1000, date: '2026-02-02' }, { round: 1, close: 1500, date: '2026-03-01' },
+    { open: 2000, date: '2026-03-02' },
+  ]);
+  assert.equal(netStatus(compute(s4, TODAY).totals).kind, 'pending');
+  assert.equal(netStatus(compute(emptyState(), TODAY).totals).kind, 'empty');
+  assert.equal(netStatus(compute(build(BASIC).s, TODAY).totals).kind, 'profit');
 });
 
 console.log(`\nالنتيجة: ${passed} ناجح، ${failures.length} فاشل`);
