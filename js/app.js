@@ -15,7 +15,7 @@ import {
   renderRounds, renderOutflows, roundNumbers, roundTitle, toast,
 } from './ui.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
@@ -43,7 +43,7 @@ function render() {
   const res = compute(state, today);
   renderBanners(res);
   if (res.ok) {
-    renderSummary($('#summary'), res, { addOutflow: () => openOutflowForm() });
+    renderSummary($('#summary'), res);
     renderMore($('#more-body'), res, meta);
     $('#more').hidden = false;
   } else {
@@ -55,6 +55,7 @@ function render() {
   renderChart($('#chart'), res, today);
   renderFilters($('#filters'), filter, (f) => { filter = f; render(); });
   renderRounds($('#rounds'), res, filter, { close: openCloseForm, edit: (id) => openRoundForm(id), remove: confirmDeleteRound });
+  $('#outflows-section').hidden = state.outflows.length === 0;
   renderOutflows($('#outflows'), state, confirmDeleteOutflow);
   renderDataPanel();
 }
@@ -199,12 +200,6 @@ function confirmImpact({ title, intro, next, message, danger, confirmLabel = 'ت
 function openRoundForm(id) {
   const editing = id ? state.rounds.find((r) => r.id === id) : null;
   const form = h('form', { novalidate: true });
-  const outWrap = h('div', { hidden: true });
-  const outCheck = h('input', { type: 'checkbox', id: 'out-toggle' });
-  const outField = field({ id: 'outAmount', label: 'المبلغ الذي خرج من الرصيد', inputmode: 'decimal', placeholder: '0' });
-  outField.hidden = true;
-  outCheck.addEventListener('change', () => { outField.hidden = !outCheck.checked; update(); });
-  outWrap.append(h('label', { class: 'check' }, outCheck, 'جزء من الرصيد المتاح خرج قبل هذه الجولة'), outField);
 
   const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
   form.append(
@@ -217,7 +212,6 @@ function openRoundForm(id) {
       field({ id: 'payDate', label: 'تاريخ الدفع', type: 'date', value: editing?.payDate || today, max: today }),
       field({ id: 'months', label: 'مدة البيع (أشهر)', value: editing ? String(editing.months) : '', inputmode: 'numeric', placeholder: '6' })),
     field({ id: 'note', label: 'ملاحظة (اختيارية)', value: editing?.note || '', multiline: true }),
-    outWrap,
     preview,
     actionsRow(editing ? 'حفظ التعديل' : 'حفظ الجولة'));
 
@@ -232,15 +226,12 @@ function openRoundForm(id) {
       rate: parseRate(v('rate')),
       payDate: v('payDate'),
       months: monthsNum !== null && monthsNum % 100 === 0 ? monthsNum / 100 : NaN,
-      outAmount: outCheck.checked ? parseMoney(v('outAmount')) : 0,
     };
   };
 
   const buildNext = (input) => {
     if (editing) return updateRound(state, editing.id, input);
-    let next = state;
-    if (input.outAmount) next = addOutflow(next, { amount: input.outAmount, date: input.payDate, note: 'سُجِّل عند افتتاح جولة' });
-    return addRound(next, input);
+    return addRound(state, input);
   };
 
   function update() {
@@ -248,8 +239,7 @@ function openRoundForm(id) {
     const items = [];
     if (!editing && isValidDate(input.payDate)) {
       const avail = balanceAt(state, input.payDate);
-      outWrap.hidden = avail <= 0;
-      if (avail > 0) items.push(previewLine('الرصيد المتاح في هذا التاريخ', money(avail)));
+      if (avail > 0) items.push(previewLine('عوائد متاحة لإعادة الاستثمار', money(avail)));
     }
     if (input.amount && input.rate !== null) {
       const exp = expectedProfit(input.amount, input.rate);
@@ -258,11 +248,11 @@ function openRoundForm(id) {
     if (isValidDate(input.payDate) && Number.isInteger(input.months) && input.months >= 1 && input.months <= 60) {
       items.push(previewLine('الاستحقاق التقديري', formatDate(addMonths(input.payDate, input.months))));
     }
-    if (input.amount && isValidDate(input.payDate) && input.outAmount !== null) {
+    if (input.amount && isValidDate(input.payDate)) {
       const res = compute(buildNext({ ...input, rate: input.rate ?? 0, months: Number.isInteger(input.months) ? input.months : 1 }), today);
       const r = editing ? res.rounds.find((x) => x.id === editing.id) : res.rounds[res.rounds.length - 1];
       if (r) {
-        items.push(previewLine('من مردودات سابقة', money(r.funding.fromReturns)));
+        items.push(previewLine('من العوائد', money(r.funding.fromReturns)));
         items.push(previewLine('إضافة من جيبك', money(r.funding.fromPocket)));
       }
     }
@@ -276,11 +266,6 @@ function openRoundForm(id) {
     formError(form, null);
     const input = read();
     const errors = validateRoundInput(input, today);
-    if (!editing && outCheck.checked) {
-      const avail = isValidDate(input.payDate) ? balanceAt(state, input.payDate) : 0;
-      if (!input.outAmount || input.outAmount <= 0) errors.outAmount = 'أدخل المبلغ الذي خرج، أو ألغِ الاختيار.';
-      else if (input.outAmount > avail) errors.outAmount = `المبلغ أكبر من الرصيد المتاح في هذا التاريخ (${formatMoney(avail)}).`;
-    }
     showFieldErrors(form, errors);
     if (Object.keys(errors).length) return;
     const next = buildNext(input);

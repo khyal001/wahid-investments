@@ -70,33 +70,32 @@ export function monthsText(n) {
 
 // ===== الملخص =====
 
-export function renderSummary(container, res, actions) {
+export function renderSummary(container, res) {
   const t = res.totals;
   const pct = Math.round(t.coverage * 100);
   container.replaceChildren(
     h('div', { class: 'card hero' },
-      h('span', { class: 'card-label' }, 'رأس المال المكشوف'),
+      h('span', { class: 'card-label' }, 'المتبقي لاسترداد رأس مالك'),
       h('span', { class: 'card-value' }, money(t.exposed)),
       h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'نسبة تغطية رأس المال' },
         h('span', { style: `width:${pct}%` })),
       h('span', { class: 'card-note' },
         t.personal === 0 ? 'لم تدفع شيئًا من جيبك بعد.'
-          : t.exposed === 0 ? `رأس مالك مغطى بالكامل (${formatMoney(t.personal)}).`
-            : `مغطى ${pct}% من ${formatMoney(t.personal)} دفعتها من جيبك.`)),
+          : t.exposed === 0 ? `استرددت رأس مالك بالكامل (${formatMoney(t.personal)})، وما تستثمره الآن من العوائد.`
+            : `استرددت ${pct}% من ${formatMoney(t.personal)} دفعتها من جيبك.`)),
     h('div', { class: 'card' },
       h('span', { class: 'card-label' }, 'صافي الربح المحقق'),
       h('span', { class: 'card-value' }, profitMoney(t.realized)),
       h('span', { class: 'card-note' }, t.losses > 0 ? `منها خسائر ${formatMoney(t.losses)}` : 'من الجولات المغلقة فقط')),
     h('div', { class: 'card' },
-      h('span', { class: 'card-label' }, 'الرصيد المتاح'),
+      h('span', { class: 'card-label' }, 'عوائد لم يُعَد استثمارها'),
       h('span', { class: 'card-value' }, money(t.balance)),
-      h('span', { class: 'card-note' }, 'مردود لم يُعَد استثماره'),
-      t.balance > 0 ? h('button', { type: 'button', class: 'link-btn', onclick: actions.addOutflow }, 'تسجيل مبلغ خرج') : null),
+      h('span', { class: 'card-note' }, 'حوالات استلمتها ولم تضعها في جولة')),
     h('div', { class: 'card hero-wide', style: 'grid-column: 1 / -1' },
       h('span', { class: 'card-label' }, t.openCount ? `الاستثمار الجاري (${roundsCountText(t.openCount)})` : 'الاستثمار الجاري'),
       h('span', { class: 'card-value' }, money(t.current)),
       t.current > 0
-        ? h('span', { class: 'card-note' }, `من مردودات سابقة ${formatMoney(t.openFromReturns)}، ومن جيبك ${formatMoney(t.openFromPocket)}`)
+        ? h('span', { class: 'card-note' }, `من العوائد ${formatMoney(t.openFromReturns)}، ومن جيبك ${formatMoney(t.openFromPocket)}`)
         : h('span', { class: 'card-note' }, 'لا توجد جولات مفتوحة')),
   );
 }
@@ -107,15 +106,15 @@ export function renderMore(container, res, meta) {
     h('div', { class: 'metric' },
       h('div', { class: 'metric-text' }, h('span', {}, label), h('span', { class: 'small muted' }, explain)),
       h('span', { class: 'metric-value' }, valueNode));
-  container.replaceChildren(
-    item('الفائض خارج الاستثمار', 'ما رجع إليك فوق كل ما دفعته من جيبك، سواء بقي في الرصيد أو خرج.', money(t.surplus, t.surplus > 0 ? 'pos' : '')),
-    item('مجموع ما خرج من الاستثمار', 'المبالغ التي سجلت أنك أنفقتها أو سحبتها من الرصيد.', money(t.out)),
+  container.replaceChildren(...[
+    item('أرباح فوق رأس مالك', 'ما رجع إليك زيادة على كل ما دفعته من جيبك.', money(t.surplus, t.surplus > 0 ? 'pos' : '')),
+    t.out > 0 ? item('مجموع ما خرج من الاستثمار', 'مبالغ مسجلة في إصدار سابق.', money(t.out)) : null,
     item('التمويل الشخصي الإجمالي', 'كل ما دفعته من جيبك منذ البداية.', money(t.personal)),
     item(h('span', {}, 'الربح المتوقع للجولات المفتوحة', h('span', { class: 'tag-expected' }, 'متوقع')), 'تقدير فقط، ولا يدخل في أي رقم محقق.', money(t.expectedOpenProfit)),
     item('الخسائر المتراكمة', 'مجموع خسائر الجولات المغلقة.', money(t.losses, t.losses > 0 ? 'neg' : '')),
     item('جولات تجاوزت المدة المتوقعة', 'من الجولات المفتوحة حاليًا.', h('span', { class: 'num' }, String(t.overdueCount))),
     item('آخر نسخة احتياطية', 'تحفظ بياناتك من الضياع.', meta.lastBackup ? formatDate(meta.lastBackup) : 'لم تُنشأ بعد'),
-  );
+  ].filter(Boolean));
 }
 
 // ===== الرسم البياني =====
@@ -266,8 +265,8 @@ function roundCard(r, numbers, actions) {
   grid.append(kv('التمويل', r.funding.fromReturns === 0
     ? 'من جيبك بالكامل'
     : r.funding.fromPocket === 0
-      ? 'من مردودات سابقة بالكامل'
-      : `${formatMoney(r.funding.fromReturns)} من المردود، و${formatMoney(r.funding.fromPocket)} من جيبك`));
+      ? 'من العوائد بالكامل'
+      : `${formatMoney(r.funding.fromReturns)} من العوائد، و${formatMoney(r.funding.fromPocket)} من جيبك`));
 
   let progress = null;
   if (!r.closed) {
