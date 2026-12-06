@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {
   emptyState, compute, addRound, closeRound, addOutflow, deleteRound, updateRound,
-  validateRoundInput, validateCloseInput, fullCheck, impactOf,
+  validateRoundInput, validateCloseInput, fullCheck, impactOf, checkStateShape, positionAt,
+  splitFunding, MAX_AMOUNT, MAX_RATE,
 } from '../js/engine.js';
 import { addMonths, diffDays } from '../js/dates.js';
 import { parseMoney, parseRate, expectedProfit, formatMoney } from '../js/money.js';
@@ -325,6 +326,126 @@ test('24. المكونات تتطابق: أرباح الجولات = في الي
   assert.equal(t.net, R(1500));
   assert.equal(t.realized, t.surplus + t.profitAtWahid);
   assert.equal(compute(s, TODAY).lastRound.amount, R(1500));
+});
+
+test('25. التمويل من ثلاثة مصادر: خطتك القادمة بـ 20,000', () => {
+  let s = addRound(emptyState(), { amount: 480000, rate: 1200, payDate: '2026-07-13', months: 3 });
+  s = closeRound(s, s.rounds[0].id, { amount: 537602, date: '2026-11-21' });
+  s = addRound(s, { amount: 1200000, rate: 3900, payDate: '2026-11-22', months: 4 });
+  // الجولة الثانية: الحساب فيه 5,376.02؛ منها 576.02 أرباح و4,800 رأس مال مسترد، والباقي من الجيب.
+  let res = compute(s, TODAY);
+  const second = res.rounds[1].funding;
+  assert.equal(second.fromProfit, 57602);
+  assert.equal(second.fromCapital, 480000);
+  assert.equal(second.fromPocket, 662398);
+  s = closeRound(s, s.rounds[1].id, { amount: 1668000, date: '2026-12-06' });
+  const pos = positionAt(s, '2026-12-06');
+  assert.equal(pos.balance, 1668000);
+  assert.equal(pos.profit, 525602);
+  assert.equal(pos.capital, 1142398);
+  s = addRound(s, { amount: 2000000, rate: 1000, payDate: '2026-12-06', months: 2 });
+  res = compute(s, TODAY);
+  const f = res.rounds[2].funding;
+  assert.equal(f.fromProfit, 525602);
+  assert.equal(f.fromCapital, 1142398);
+  assert.equal(f.fromPocket, 332000);
+  assert.equal(res.totals.net, -1474398);
+  assert.equal(res.totals.capitalAtWahid, 1474398);
+  assert.equal(res.totals.profitAtWahid, 525602);
+});
+
+test('26. جولة أصغر من الأرباح: من الأرباح بالكامل، ورأس المال يبقى في حسابك', () => {
+  const f = splitFunding(R(3000), R(16680), 1142398, 0);
+  assert.deepEqual(f, { fromProfit: R(3000), fromCapital: 0, fromPocket: 0, fromReturns: R(3000) });
+  let s = addRound(emptyState(), { amount: R(1000), rate: 0, payDate: '2026-01-01', months: 1 });
+  s = closeRound(s, s.rounds[0].id, { amount: R(1500), date: '2026-02-01' });
+  s = addRound(s, { amount: R(300), rate: 0, payDate: '2026-02-02', months: 1 });
+  const t = compute(s, TODAY).totals;
+  assert.equal(t.profitInHand, R(200));
+  assert.equal(t.capitalInHand, R(1000));
+  assert.equal(t.balance, R(1200));
+});
+
+test('27. مثال المراجعة: مردود أُخرج كاملًا ثم جولة من الجيب', () => {
+  const { s } = build([
+    { open: 1000, date: '2026-01-01' },
+    { round: 0, close: 2000, date: '2026-02-01' },
+    { out: 2000, date: '2026-02-02' },
+    { open: 1000, date: '2026-02-03' },
+  ]);
+  const res = compute(s, TODAY);
+  assert.ok(res.ok);
+  const f = res.rounds[1].funding;
+  assert.equal(f.fromPocket, R(1000));
+  assert.equal(f.fromProfit + f.fromCapital, 0);
+  // الربح والخسارة: استلمت 2,000 ودفعت 2,000 = صفر
+  assert.equal(res.totals.net, 0);
+  // التقسيم الاقتصادي: رأس مالك رجع، فالمبلغ عند وحيد يعادل أرباحك
+  assert.equal(res.totals.capitalAtWahid, 0);
+  assert.equal(res.totals.profitAtWahid, R(1000));
+});
+
+test('28. خسارة كاملة ثم جولة جديدة', () => {
+  const { s } = build([
+    { open: 1000, date: '2026-01-01' },
+    { round: 0, close: 0, date: '2026-02-01' },
+    { open: 500, date: '2026-02-02' },
+  ]);
+  const res = compute(s, TODAY);
+  assert.ok(res.ok);
+  assert.equal(res.rounds[1].funding.fromPocket, R(500));
+  assert.equal(res.totals.net, R(-1500));
+  assert.equal(res.totals.allClosed, false);
+  const t2 = compute(deleteRound(s, res.rounds[1].id), TODAY).totals;
+  assert.equal(t2.allClosed, true);
+  assert.equal(t2.net, R(-1000));
+});
+
+test('29. ملفات استعادة غير سليمة تُرفض دون تعطل', () => {
+  const base = { version: 1, seq: 1 };
+  const cases = [
+    { ...base, rounds: [null], outflows: [] },
+    { ...base, rounds: [], outflows: [null] },
+    { ...base, rounds: ['نص'], outflows: [] },
+    { ...base, rounds: [[1, 2]], outflows: [] },
+    { ...base, rounds: [{ id: 'r1', seq: 1, name: '', note: '', amount: 100, rate: 0, months: 1, payDate: '2026-13-01', close: null }], outflows: [] },
+    { ...base, rounds: [{ id: 'r1', seq: 1, name: '', note: '', amount: -5, rate: 0, months: 1, payDate: '2026-01-01', close: 'x' }], outflows: [] },
+    { ...base, rounds: [{ id: 'r1', seq: 1, name: 'x'.repeat(61), note: '', amount: 100, rate: 0, months: 1, payDate: '2026-01-01', close: null }], outflows: [] },
+    { ...base, rounds: [{ id: 'r1', seq: 1, name: '', note: '', amount: MAX_AMOUNT + 1, rate: 0, months: 1, payDate: '2026-01-01', close: null }], outflows: [] },
+    [], 'نص', 42, null,
+  ];
+  for (const c of cases) {
+    const problems = checkStateShape(c);
+    assert.ok(problems.length > 0, JSON.stringify(c).slice(0, 80));
+    const full = fullCheck(c, TODAY);
+    assert.equal(full.ok, false);
+  }
+});
+
+test('30. حدود المبالغ والنسب تمنع فقد الدقة', () => {
+  const p = expectedProfit(MAX_AMOUNT, MAX_RATE);
+  assert.ok(Number.isSafeInteger(MAX_AMOUNT * MAX_RATE + 5000));
+  assert.equal(p, MAX_AMOUNT * 10);
+  const e = validateRoundInput({ amount: MAX_AMOUNT + 1, rate: MAX_RATE + 1, months: 1, payDate: '2026-01-01' }, TODAY);
+  assert.ok(e.amount && e.rate);
+  const ok = validateRoundInput({ amount: MAX_AMOUNT, rate: MAX_RATE, months: 1, payDate: '2026-01-01' }, TODAY);
+  assert.equal(Object.keys(ok).length, 0);
+  // نصف هللة يُقرَّب للأعلى
+  assert.equal(expectedProfit(1, 5000), 1);
+  assert.equal(expectedProfit(1, 4999), 0);
+});
+
+test('31. معادلة التوازن ومجموع مصادر التمويل في كل الحالات', () => {
+  const { s } = build(BASIC);
+  const res = compute(s, TODAY);
+  for (const r of res.rounds) {
+    const f = r.funding;
+    assert.equal(f.fromProfit + f.fromCapital + f.fromPocket, r.amount);
+    assert.equal(f.fromReturns, f.fromProfit + f.fromCapital);
+  }
+  const t = res.totals;
+  assert.equal(t.profitInHand + t.capitalInHand, t.balance);
+  assert.equal(t.capitalAtWahid + t.profitAtWahid, t.current);
 });
 
 console.log(`\nالنتيجة: ${passed} ناجح، ${failures.length} فاشل`);

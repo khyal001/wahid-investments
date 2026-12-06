@@ -38,6 +38,8 @@
       <div class="banner banner-danger">هذه اللوحة تحتاج تشغيل جافاسكربت. افتحها من أيقونة الشاشة الرئيسية أو من متصفح سفاري، لا من معاينة تطبيق الملفات.</div>
     </noscript>
 
+    <div id="boot" class="boot muted">جارٍ تحميل اللوحة…</div>
+
     <main id="main">
       <section id="summary" class="cards" aria-label="الملخص"></section>
       <details id="more" class="panel more">
@@ -64,7 +66,7 @@
         <div class="section-head">
           <h2 id="outflows-title">مبالغ خرجت من الاستثمار</h2>
         </div>
-        <p class="muted small">تُسجَّل فقط عندما تنفق أو تسحب جزءًا من الرصيد المتاح، حتى لا تفترض اللوحة وجود مال لم يعد موجودًا.</p>
+        <p class="muted small">مبالغ سُجّلت في إصدار سابق من اللوحة.</p>
         <div id="outflows"></div>
       </section>
 
@@ -88,5 +90,23 @@
   </dialog>
 
   <script type="module" src="js/app.js"></script>
+  <script>
+    // إذا لم تكتمل تهيئة اللوحة (فشل تحميل أحد الملفات) تظهر رسالة واضحة بدل صفحة فارغة.
+    function wahidBootFail(text) {
+      if (window.__wahidBooted) return;
+      var b = document.getElementById('boot');
+      if (!b) return;
+      b.className = 'banner banner-danger';
+      b.textContent = text;
+    }
+    setTimeout(function () {
+      wahidBootFail('تعذر تشغيل اللوحة. بياناتك المحفوظة لم تتأثر. اتصل بالإنترنت ثم أغلق اللوحة وافتحها من جديد.');
+    }, 8000);
+    window.addEventListener('error', function (e) {
+      if (e.target && e.target.tagName === 'SCRIPT') {
+        wahidBootFail('تعذر تحميل ملفات اللوحة. بياناتك المحفوظة لم تتأثر. اتصل بالإنترنت ثم أعد فتحها.');
+      }
+    }, true);
+  </script>
 </body>
 </html>

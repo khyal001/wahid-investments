@@ -7,6 +7,13 @@ import { expectedProfit } from './money.js';
 
 export const SCHEMA_VERSION = 1;
 
+// حدود آمنة: تمنع أرقامًا تفقد الدقة في الحساب (المبلغ × النسبة يبقى أقل من حد الدقة).
+export const MAX_AMOUNT = 10_000_000_000; // 100 مليون ريال بالهللات
+export const MAX_RATE = 100_000; // 1000%
+export const MAX_ITEMS = 5000;
+export const MAX_NAME = 60;
+export const MAX_NOTE = 500;
+
 export function emptyState() {
   return { version: SCHEMA_VERSION, seq: 0, rounds: [], outflows: [] };
 }
@@ -37,17 +44,15 @@ export function compute(state, today) {
   let out = 0;
   let realized = 0;
   let losses = 0;
-  const funding = new Map(); // id -> { fromReturns, fromPocket }
+  const funding = new Map(); // id -> { fromProfit, fromCapital, fromPocket, fromReturns }
   const timeline = [];
 
   for (const ev of buildEvents(state)) {
     if (ev.type === 'open') {
-      const amount = ev.round.amount;
-      const fromReturns = Math.min(amount, balance);
-      const fromPocket = amount - fromReturns;
-      balance -= fromReturns;
-      personal += fromPocket;
-      funding.set(ev.round.id, { fromReturns, fromPocket });
+      const f = splitFunding(ev.round.amount, balance, personal, out);
+      balance -= f.fromReturns;
+      personal += f.fromPocket;
+      funding.set(ev.round.id, f);
     } else if (ev.type === 'close') {
       const result = ev.round.close.amount - ev.round.amount;
       balance += ev.round.close.amount;
@@ -71,6 +76,8 @@ export function compute(state, today) {
   const openRounds = rounds.filter((r) => !r.closed);
   const current = openRounds.reduce((s, r) => s + r.amount, 0);
   const openFromReturns = openRounds.reduce((s, r) => s + r.funding.fromReturns, 0);
+  const openFromProfit = openRounds.reduce((s, r) => s + r.funding.fromProfit, 0);
+  const openFromCapital = openRounds.reduce((s, r) => s + r.funding.fromCapital, 0);
   const openFromPocket = openRounds.reduce((s, r) => s + r.funding.fromPocket, 0);
   const expectedOpenProfit = openRounds.reduce((s, r) => s + r.expectedProfit, 0);
   const overdueCount = openRounds.filter((r) => r.status === 'overdue').length;
@@ -79,7 +86,11 @@ export function compute(state, today) {
   const surplus = Math.max(0, balance + out - personal);
   // الربح والخسارة: ما رجع إلى يدك ناقص ما دفعته من جيبك. سالب ما دام رأس المال عند وحيد.
   const net = balance + out - personal;
-  // تقسيم ما عند وحيد الآن: جزء من رأس مالك، والباقي أرباح أعدت استثمارها.
+  // ما في حسابك الشخصي: أرباح (ما زاد عن كل ما دفعته) ثم رأس مال مسترد.
+  const profitInHand = Math.min(balance, surplus);
+  const capitalInHand = balance - profitInHand;
+  // تقسيم اقتصادي لما عند وحيد الآن: ما لم يرجع من رأس مالك، والباقي يعادل أرباحك.
+  // لا يدّعي معرفة مصدر كل ريال؛ مصدر تمويل كل جولة في funding.
   const capitalAtWahid = Math.min(current, exposed);
   const profitAtWahid = current - capitalAtWahid;
   const lastRound = rounds.slice().sort((a, b) =>
@@ -90,7 +101,8 @@ export function compute(state, today) {
   return {
     totals: {
       personal, realized, losses, balance, out, current,
-      openFromReturns, openFromPocket, exposed, surplus, net, capitalAtWahid, profitAtWahid,
+      openFromReturns, openFromProfit, openFromCapital, openFromPocket, exposed,
+      profitInHand, capitalInHand, allClosed: rounds.length > 0 && openRounds.length === 0, surplus, net, capitalAtWahid, profitAtWahid,
       expectedOpenProfit, overdueCount,
       openCount: openRounds.length, roundCount: rounds.length,
       coverage: personal > 0 ? Math.min(1, (personal - exposed) / personal) : 0,
@@ -103,16 +115,36 @@ export function compute(state, today) {
   };
 }
 
-// الرصيد المتاح بعد كل الأحداث حتى نهاية تاريخ معين (لمعاينة تمويل جولة جديدة بهذا التاريخ).
-export function balanceAt(state, date) {
+// تمويل جولة جديدة بالترتيب: من الأرباح أولًا، ثم من رأس المال المسترد، ثم من جيبك.
+// الأرباح المتاحة = ما زاد عن كل ما دفعته من جيبك، بحد أقصى ما في حسابك.
+export function splitFunding(amount, balance, personal, out) {
+  const profitAvail = Math.min(balance, Math.max(0, balance + out - personal));
+  const fromProfit = Math.min(amount, profitAvail);
+  const fromCapital = Math.min(amount - fromProfit, balance - profitAvail);
+  const fromPocket = amount - fromProfit - fromCapital;
+  return { fromProfit, fromCapital, fromPocket, fromReturns: fromProfit + fromCapital };
+}
+
+// ما في حسابك الشخصي في نهاية تاريخ معين، مقسومًا إلى أرباح ورأس مال مسترد.
+export function positionAt(state, date) {
   let balance = 0;
+  let personal = 0;
+  let out = 0;
   for (const ev of buildEvents(state)) {
     if (ev.date > date) break;
-    if (ev.type === 'open') balance -= Math.min(ev.round.amount, balance);
-    else if (ev.type === 'close') balance += ev.round.close.amount;
-    else balance -= ev.outflow.amount;
+    if (ev.type === 'open') {
+      const f = splitFunding(ev.round.amount, balance, personal, out);
+      balance -= f.fromReturns;
+      personal += f.fromPocket;
+    } else if (ev.type === 'close') balance += ev.round.close.amount;
+    else { balance -= ev.outflow.amount; out += ev.outflow.amount; }
   }
-  return balance;
+  const profit = Math.min(balance, Math.max(0, balance + out - personal));
+  return { balance, profit, capital: balance - profit };
+}
+
+export function balanceAt(state, date) {
+  return positionAt(state, date).balance;
 }
 
 function currentInvested(state, date) {
@@ -130,7 +162,7 @@ function deriveRound(r, funding, today) {
   const closed = !!r.close;
   const base = {
     ...r,
-    funding: funding || { fromReturns: 0, fromPocket: r.amount },
+    funding: funding || { fromProfit: 0, fromCapital: 0, fromReturns: 0, fromPocket: r.amount },
     expectedProfit: exp,
     expectedReturn: r.amount + exp,
     dueDate,
@@ -164,18 +196,21 @@ function deriveRound(r, funding, today) {
 export function validateRoundInput(input, today) {
   const errors = {};
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) errors.amount = 'أدخل مبلغًا أكبر من صفر، بحد أقصى منزلتين عشريتين.';
+  else if (input.amount > MAX_AMOUNT) errors.amount = 'المبلغ أكبر من الحد المسموح (100 مليون ريال).';
   if (!Number.isSafeInteger(input.rate) || input.rate < 0) errors.rate = 'أدخل نسبة صفر أو أكبر، بحد أقصى منزلتين عشريتين.';
+  else if (input.rate > MAX_RATE) errors.rate = 'النسبة أكبر من الحد المسموح (1000%).';
   if (!Number.isInteger(input.months) || input.months < 1 || input.months > 60) errors.months = 'المدة عدد صحيح من 1 إلى 60 شهرًا.';
   if (!isValidDate(input.payDate)) errors.payDate = 'اختر تاريخ دفع صحيحًا.';
   else if (input.payDate > today) errors.payDate = 'تاريخ الدفع لا يكون بعد اليوم.';
-  if (input.name && input.name.length > 60) errors.name = 'اسم الباقة لا يتجاوز 60 حرفًا.';
-  if (input.note && input.note.length > 500) errors.note = 'الملاحظة لا تتجاوز 500 حرف.';
+  if (input.name && input.name.length > MAX_NAME) errors.name = 'اسم الباقة لا يتجاوز 60 حرفًا.';
+  if (input.note && input.note.length > MAX_NOTE) errors.note = 'الملاحظة لا تتجاوز 500 حرف.';
   return errors;
 }
 
 export function validateCloseInput(input, round, today) {
   const errors = {};
   if (!Number.isSafeInteger(input.amount) || input.amount < 0) errors.amount = 'أدخل مبلغ الحوالة، ويُقبل الصفر للخسارة الكاملة.';
+  else if (input.amount > MAX_AMOUNT) errors.amount = 'المبلغ أكبر من الحد المسموح (100 مليون ريال).';
   if (!isValidDate(input.date)) errors.date = 'اختر تاريخ تحويل صحيحًا.';
   else if (input.date < round.payDate) errors.date = 'تاريخ التحويل لا يكون قبل تاريخ دفع الجولة.';
   else if (input.date > today) errors.date = 'تاريخ التحويل لا يكون بعد اليوم.';
@@ -184,7 +219,7 @@ export function validateCloseInput(input, round, today) {
 
 export function validateOutflowInput(input, today) {
   const errors = {};
-  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) errors.amount = 'أدخل مبلغًا أكبر من صفر.';
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0 || input.amount > MAX_AMOUNT) errors.amount = 'أدخل مبلغًا أكبر من صفر وفي حدود 100 مليون ريال.';
   if (!isValidDate(input.date)) errors.date = 'اختر تاريخًا صحيحًا.';
   else if (input.date > today) errors.date = 'التاريخ لا يكون بعد اليوم.';
   return errors;
@@ -252,7 +287,7 @@ const IMPACT_KEYS = [
   ['net', 'الربح والخسارة'],
   ['personal', 'ما دفعته من جيبك'],
   ['current', 'عند وحيد الآن'],
-  ['balance', 'في يدك'],
+  ['balance', 'في حسابك الشخصي'],
   ['realized', 'أرباح الجولات المغلقة'],
 ];
 
@@ -270,47 +305,67 @@ export function impactOf(before, after) {
 
 export function checkStateShape(data) {
   const problems = [];
-  if (!data || typeof data !== 'object') return ['الملف لا يحتوي بيانات صالحة.'];
-  if (data.version !== SCHEMA_VERSION) problems.push(`إصدار البيانات غير مدعوم: ${data.version}`);
-  if (!Number.isInteger(data.seq) || data.seq < 0) problems.push('رقم التسلسل غير صالح.');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return ['الملف لا يحتوي بيانات صالحة.'];
+  if (data.version !== SCHEMA_VERSION) problems.push(`إصدار البيانات غير مدعوم: ${String(data.version).slice(0, 20)}`);
+  if (!Number.isSafeInteger(data.seq) || data.seq < 0) problems.push('رقم التسلسل غير صالح.');
   if (!Array.isArray(data.rounds) || !Array.isArray(data.outflows)) {
     problems.push('قوائم الجولات أو المبالغ الخارجة مفقودة.');
     return problems;
   }
+  if (data.rounds.length > MAX_ITEMS || data.outflows.length > MAX_ITEMS) {
+    problems.push('عدد العناصر في الملف أكبر من المسموح.');
+    return problems;
+  }
+  const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  const okText = (x, max) => typeof x === 'string' && x.length <= max;
+  const okMoney = (x, min) => Number.isSafeInteger(x) && x >= min && x <= MAX_AMOUNT;
   const ids = new Set();
   const seqs = new Set();
   data.rounds.forEach((r, i) => {
     const n = i + 1;
-    if (!r || typeof r.id !== 'string' || ids.has(r.id)) problems.push(`الجولة ${n}: معرّف مفقود أو مكرر.`);
+    // عنصر ليس كائنًا: نسجّل المشكلة ونتوقف عن فحص خصائصه.
+    if (!isObj(r)) { problems.push(`الجولة ${n}: بيانات غير صالحة.`); return; }
+    if (typeof r.id !== 'string' || r.id.length > 60 || ids.has(r.id)) problems.push(`الجولة ${n}: معرّف مفقود أو مكرر.`);
     else ids.add(r.id);
-    if (!Number.isInteger(r.seq) || seqs.has(r.seq)) problems.push(`الجولة ${n}: تسلسل غير صالح.`); else seqs.add(r.seq);
-    if (!Number.isSafeInteger(r.amount) || r.amount <= 0) problems.push(`الجولة ${n}: مبلغ غير صالح.`);
-    if (!Number.isSafeInteger(r.rate) || r.rate < 0) problems.push(`الجولة ${n}: نسبة غير صالحة.`);
+    if (!Number.isSafeInteger(r.seq) || r.seq < 0 || seqs.has(r.seq)) problems.push(`الجولة ${n}: تسلسل غير صالح.`); else seqs.add(r.seq);
+    if (!okMoney(r.amount, 1)) problems.push(`الجولة ${n}: مبلغ غير صالح.`);
+    if (!Number.isSafeInteger(r.rate) || r.rate < 0 || r.rate > MAX_RATE) problems.push(`الجولة ${n}: نسبة غير صالحة.`);
     if (!Number.isInteger(r.months) || r.months < 1 || r.months > 60) problems.push(`الجولة ${n}: مدة غير صالحة.`);
     if (!isValidDate(r.payDate)) problems.push(`الجولة ${n}: تاريخ دفع غير صالح.`);
-    if (typeof r.name !== 'string' || typeof r.note !== 'string') problems.push(`الجولة ${n}: نصوص غير صالحة.`);
+    if (!okText(r.name, MAX_NAME) || !okText(r.note, MAX_NOTE)) problems.push(`الجولة ${n}: نصوص غير صالحة أو طويلة جدًا.`);
     if (r.close !== null) {
-      if (!r.close || !Number.isSafeInteger(r.close.amount) || r.close.amount < 0) problems.push(`الجولة ${n}: مبلغ حوالة غير صالح.`);
-      if (!r.close || !isValidDate(r.close.date)) problems.push(`الجولة ${n}: تاريخ تحويل غير صالح.`);
+      if (!isObj(r.close)) { problems.push(`الجولة ${n}: بيانات الإغلاق غير صالحة.`); return; }
+      if (!okMoney(r.close.amount, 0)) problems.push(`الجولة ${n}: مبلغ حوالة غير صالح.`);
+      if (!isValidDate(r.close.date)) problems.push(`الجولة ${n}: تاريخ تحويل غير صالح.`);
       else if (isValidDate(r.payDate) && r.close.date < r.payDate) problems.push(`الجولة ${n}: تاريخ التحويل قبل تاريخ الدفع.`);
     }
   });
   data.outflows.forEach((o, i) => {
     const n = i + 1;
-    if (!o || typeof o.id !== 'string' || ids.has(o.id)) problems.push(`المبلغ الخارج ${n}: معرّف مفقود أو مكرر.`);
+    if (!isObj(o)) { problems.push(`المبلغ الخارج ${n}: بيانات غير صالحة.`); return; }
+    if (typeof o.id !== 'string' || o.id.length > 60 || ids.has(o.id)) problems.push(`المبلغ الخارج ${n}: معرّف مفقود أو مكرر.`);
     else ids.add(o.id);
-    if (!Number.isInteger(o.seq) || seqs.has(o.seq)) problems.push(`المبلغ الخارج ${n}: تسلسل غير صالح.`); else seqs.add(o.seq);
-    if (!Number.isSafeInteger(o.amount) || o.amount <= 0) problems.push(`المبلغ الخارج ${n}: مبلغ غير صالح.`);
+    if (!Number.isSafeInteger(o.seq) || o.seq < 0 || seqs.has(o.seq)) problems.push(`المبلغ الخارج ${n}: تسلسل غير صالح.`); else seqs.add(o.seq);
+    if (!okMoney(o.amount, 1)) problems.push(`المبلغ الخارج ${n}: مبلغ غير صالح.`);
     if (!isValidDate(o.date)) problems.push(`المبلغ الخارج ${n}: تاريخ غير صالح.`);
-    if (typeof o.note !== 'string') problems.push(`المبلغ الخارج ${n}: ملاحظة غير صالحة.`);
+    if (!okText(o.note, MAX_NOTE)) problems.push(`المبلغ الخارج ${n}: ملاحظة غير صالحة.`);
   });
   const maxSeq = Math.max(0, ...seqs);
-  if (Number.isInteger(data.seq) && data.seq < maxSeq) problems.push('رقم التسلسل أقل من تسلسل العناصر.');
+  if (Number.isSafeInteger(data.seq) && data.seq < maxSeq) problems.push('رقم التسلسل أقل من تسلسل العناصر.');
   return problems;
 }
 
 // فحص شامل: البنية ثم الحساب (المبالغ الخارجة ومعادلة التوازن).
 export function fullCheck(data, today) {
+  try {
+    return fullCheckUnsafe(data, today);
+  } catch {
+    // أي خطأ غير متوقع يُعامل كبيانات غير صالحة بدل أن يعطّل الواجهة.
+    return { ok: false, problems: ['تعذر فحص البيانات: الملف غير صالح.'] };
+  }
+}
+
+function fullCheckUnsafe(data, today) {
   const shape = checkStateShape(data);
   if (shape.length) return { ok: false, problems: shape };
   const result = compute(data, today);

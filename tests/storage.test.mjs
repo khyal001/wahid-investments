@@ -88,5 +88,36 @@ test('اكتشاف تعذر التخزين', () => {
   assert.equal(storageAvailable(fakeStorage()), true);
 });
 
+test('فشل تحديث عدّاد التذكير لا يلغي حفظ السجل', () => {
+  const st = fakeStorage({ failOn: (k) => k.endsWith(':meta') });
+  const data = sample();
+  const ok = saveState(st, data);
+  assert.equal(ok, false);
+  const loaded = loadState(st, TODAY);
+  assert.deepEqual(loaded.state, data);
+  assert.equal(loaded.problems.length, 0);
+});
+
+test('فشل حفظ السجل نفسه يرمي خطأ ولا يغيّر البيانات السابقة', () => {
+  const st = fakeStorage();
+  const first = sample();
+  saveState(st, first);
+  const bad = fakeStorage({ failOn: (k) => k.endsWith(':data') });
+  for (const [k, v] of st._map) bad._map.set(k, v);
+  assert.throws(() => saveState(bad, emptyState()));
+  assert.deepEqual(loadState(bad, TODAY).state, first);
+});
+
+test('نسخة فيها عناصر فارغة تُرفض برسالة ولا تغيّر البيانات', () => {
+  const st = fakeStorage();
+  const data = sample();
+  saveState(st, data);
+  const text = JSON.stringify({ app: 'wahid-investments', data: { version: 1, seq: 3, rounds: [null], outflows: [] } });
+  const parsed = parseBackup(text, TODAY);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.problems.length > 0);
+  assert.deepEqual(loadState(st, TODAY).state, data);
+});
+
 console.log(`\nالنتيجة: ${passed} ناجح، ${failures.length} فاشل`);
 if (failures.length) process.exit(1);

@@ -6,8 +6,10 @@ const PREV_KEY = 'wahid-investments:previous'; // نسخة سليمة قبل آ�
 const META_KEY = 'wahid-investments:meta';    // تاريخ آخر نسخة احتياطية وعدّاد التغييرات
 const PREF_KEY = 'wahid-investments:prefs';
 
-export function storageAvailable(storage = globalThis.localStorage) {
+export function storageAvailable(given) {
   try {
+    // مجرد الوصول إلى التخزين قد يرمي خطأ في بعض المتصفحات، لذلك داخل try.
+    const storage = given || globalThis.localStorage;
     const k = '__wahid_test__';
     storage.setItem(k, '1');
     storage.removeItem(k);
@@ -35,11 +37,20 @@ export function loadState(storage, today) {
   }
 }
 
+// يحفظ السجل المالي. إذا فشل الحفظ يُرمى خطأ ولا يُعتمد التغيير.
+// تحديث عدّاد التذكير خطوة ثانوية: فشلها لا يُلغي حفظ السجل، ويُرجع false فقط.
 export function saveState(storage, state) {
-  storage.setItem(KEY, JSON.stringify(state));
-  const meta = loadMeta(storage);
-  meta.changesSinceBackup = (meta.changesSinceBackup || 0) + 1;
-  storage.setItem(META_KEY, JSON.stringify(meta));
+  const text = JSON.stringify(state);
+  storage.setItem(KEY, text);
+  if (storage.getItem(KEY) !== text) throw new Error('save_verify_failed');
+  try {
+    const meta = loadMeta(storage);
+    meta.changesSinceBackup = (meta.changesSinceBackup || 0) + 1;
+    storage.setItem(META_KEY, JSON.stringify(meta));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function loadMeta(storage) {

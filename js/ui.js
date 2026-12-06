@@ -82,9 +82,10 @@ export function renderSummary(container, res) {
   const pct = Math.round(t.coverage * 100);
   let caption;
   if (t.personal === 0 && t.roundCount === 0) caption = 'سجّل أول جولة لتبدأ المتابعة.';
-  else if (t.net < 0) caption = `ما زال ${formatMoney(-t.net)} من رأس مالك لم يرجع إليك. يصبح الرقم موجبًا بعد أن يعود رأس مالك كاملًا.`;
-  else if (t.net === 0) caption = 'استرددت رأس مالك بالضبط، ولا ربح في يدك بعد.';
-  else caption = 'استرددت رأس مالك كاملًا، وهذا ربح في يدك.';
+  else if (t.net < 0 && t.allClosed) caption = 'خسارة فعلية: أُغلقت الجولات ولم يرجع هذا المبلغ.';
+  else if (t.net < 0) caption = 'ليست خسارة، بل جزء من رأس مالك لم يرجع إليك بعد.';
+  else if (t.net === 0) caption = 'استرددت رأس مالك بالضبط، ولا ربح بعد.';
+  else caption = 'استرددت رأس مالك كاملًا، وهذا ربحك الصافي.';
 
   container.replaceChildren(
     h('div', { class: 'card hero' },
@@ -99,13 +100,19 @@ export function renderSummary(container, res) {
       h('span', { class: 'card-label' }, 'عند وحيد الآن'),
       h('span', { class: 'card-value' }, money(t.current)),
       h('span', { class: 'card-note' }, t.current > 0
-        ? `منها رأس مالك ${formatMoney(t.capitalAtWahid)}، وأرباح أعدت استثمارها ${formatMoney(t.profitAtWahid)}.`
+        ? (t.profitAtWahid === 0
+          ? 'كلها من رأس مالك الذي لم يرجع بعد.'
+          : t.capitalAtWahid === 0
+            ? 'رأس مالك رجع إليك، وهذا المبلغ يعادل أرباحك.'
+            : `منها ${formatMoney(t.capitalAtWahid)} من رأس مالك لم يرجع بعد، و${formatMoney(t.profitAtWahid)} تعادل أرباحك.`)
         : 'لا توجد جولات مفتوحة.'),
       t.current > 0 ? h('span', { class: 'card-note risk' }, 'معرّضة للخطر حتى تعود إليك') : null),
     h('div', { class: 'card' },
-      h('span', { class: 'card-label' }, 'في يدك'),
+      h('span', { class: 'card-label' }, 'في حسابك الشخصي'),
       h('span', { class: 'card-value' }, money(t.balance)),
-      h('span', { class: 'card-note' }, 'حوالات استلمتها ولم تُعِد استثمارها.')),
+      h('span', { class: 'card-note' }, t.balance > 0
+        ? `حوالات وصلتك ولم تدخلها في جولة. منها أرباح ${formatMoney(t.profitInHand)}، ورأس مال مسترد ${formatMoney(t.capitalInHand)}.`
+        : 'حوالات وصلتك ولم تدخلها في جولة.')),
   );
 }
 
@@ -117,7 +124,7 @@ export function renderMore(container, res, meta) {
       h('span', { class: 'metric-value' }, valueNode));
   container.replaceChildren(...[
     item('أرباح الجولات المغلقة', t.realized > 0
-      ? `منها في يدك ${formatMoney(t.surplus)}، وما زال عند وحيد ${formatMoney(t.profitAtWahid)}.`
+      ? 'مجموع أرباح الجولات المغلقة، بعد طرح خسائرها.'
       : 'مجموع نتائج الجولات المغلقة.', profitMoney(t.realized)),
     item('ما دفعته من جيبك', 'كل ما دفعته من مالك الخاص منذ البداية.', money(t.personal)),
     item(h('span', {}, 'الربح المتوقع للجولات المفتوحة', h('span', { class: 'tag-expected' }, 'متوقع')), 'تقدير فقط، ولا يدخل في أي رقم آخر.', money(t.expectedOpenProfit)),
@@ -140,7 +147,7 @@ function stackedBar(title, segs) {
   const total = segs.reduce((s, x) => s + Math.max(0, x.value), 0);
   if (total <= 0) return null;
   return h('div', { class: 'dist' },
-    h('div', { class: 'dist-title' }, title),
+    title ? h('div', { class: 'dist-title' }, title) : null,
     h('div', { class: 'dist-bar', role: 'img', 'aria-label': segs.map((x) => `${x.label} ${pctText(x.value, total)}`).join('، ') },
       segs.filter((x) => x.value > 0).map((x) =>
         h('span', { class: `seg ${x.cls}`, style: `flex-grow:${x.value}`, title: `${x.label}: ${formatMoney(x.value)}` }))),
@@ -157,22 +164,25 @@ export function renderDistribution(container, res) {
     return;
   }
   const parts = [];
+  // لكل معنى لون ثابت: بنفسجي لرأس المال، وكهرماني للأرباح، وأزرق لما عند وحيد،
+  // وأخضر لما في حسابك الشخصي، ووردي لما دفعته من جيبك في الجولة.
   parts.push(t.realized >= 0
-    ? stackedBar('مكونات أموالك', [
+    ? stackedBar('', [
       { label: 'رأس مالك', value: t.personal, cls: 's1' },
       { label: 'أرباح الجولات المغلقة', value: t.realized, cls: 's2' }])
-    : stackedBar('مكونات أموالك', [
+    : stackedBar('', [
       { label: 'الباقي من رأس مالك', value: t.personal + t.realized, cls: 's1' },
       { label: 'خسائر', value: -t.realized, cls: 'sloss' }]));
   parts.push(stackedBar('أين أموالك الآن', [
-    { label: 'عند وحيد', value: t.current, cls: 's1' },
-    { label: 'في يدك', value: t.balance, cls: 's3' }]));
+    { label: 'عند وحيد', value: t.current, cls: 's4' },
+    { label: 'في حسابك الشخصي', value: t.balance, cls: 's3' }]));
   const lr = res.lastRound;
   if (lr) {
     const numbers = roundNumbers(res.rounds);
     parts.push(stackedBar(`تمويل آخر جولة: ${roundTitle(lr, numbers)}`, [
-      { label: 'زيادة من جيبك', value: lr.funding.fromPocket, cls: 's1' },
-      { label: 'من العوائد السابقة', value: lr.funding.fromReturns, cls: 's3' }]));
+      { label: 'من الأرباح', value: lr.funding.fromProfit, cls: 's2' },
+      { label: 'من رأس مالك المسترد', value: lr.funding.fromCapital, cls: 's1' },
+      { label: 'من جيبك', value: lr.funding.fromPocket, cls: 's5' }]));
   }
   container.replaceChildren(...parts.filter(Boolean));
 }
@@ -223,6 +233,18 @@ function kv(k, v) {
   return h('div', {}, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v));
 }
 
+// وصف مصدر تمويل الجولة: من الأرباح، ومن رأس المال المسترد، ومن جيبك.
+export function fundingText(f) {
+  const parts = [
+    [f.fromProfit, 'من الأرباح'],
+    [f.fromCapital, 'من رأس مالك المسترد'],
+    [f.fromPocket, 'من جيبك'],
+  ].filter(([v]) => v > 0);
+  if (parts.length === 0) return '—';
+  if (parts.length === 1) return `${parts[0][1]} بالكامل`;
+  return parts.map(([v, label]) => `${formatMoney(v)} ${label}`).join('، و');
+}
+
 function roundCard(r, numbers, actions) {
   let badge;
   if (r.closed) badge = r.result < 0 ? h('span', { class: 'badge loss' }, 'مغلقة بخسارة') : h('span', { class: 'badge closed' }, 'مغلقة');
@@ -250,11 +272,7 @@ function roundCard(r, numbers, actions) {
       kv('المردود المتوقع', money(r.expectedReturn)),
     );
   }
-  grid.append(kv('التمويل', r.funding.fromReturns === 0
-    ? 'من جيبك بالكامل'
-    : r.funding.fromPocket === 0
-      ? 'من العوائد بالكامل'
-      : `${formatMoney(r.funding.fromReturns)} من العوائد، و${formatMoney(r.funding.fromPocket)} من جيبك`));
+  grid.append(kv('التمويل', fundingText(r.funding)));
 
   let progress = null;
   if (!r.closed) {

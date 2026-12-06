@@ -2,7 +2,7 @@
 import {
   compute, emptyState, addRound, updateRound, closeRound, reopenRound, deleteRound,
   addOutflow, deleteOutflow, validateRoundInput, validateCloseInput, validateOutflowInput,
-  fullCheck, impactOf, balanceAt,
+  fullCheck, impactOf, balanceAt, positionAt,
 } from './engine.js';
 import {
   storageAvailable, loadState, saveState, loadMeta, markBackedUp, loadPrefs, savePrefs,
@@ -12,16 +12,24 @@ import { parseMoney, parseRate, expectedProfit, formatMoney, moneyToInput, rateT
 import { addMonths, diffDays, todayLocal, isValidDate } from './dates.js';
 import {
   h, formatDate, money, signedMoney, profitMoney, diffMoney, daysText, renderSummary, renderMore, renderDistribution, renderFilters,
-  renderRounds, renderOutflows, roundNumbers, roundTitle, toast,
+  renderRounds, renderOutflows, roundNumbers, roundTitle, toast, fundingText,
 } from './ui.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
 const memoryStore = (() => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; })();
 const canStore = storageAvailable();
 const store = canStore ? window.localStorage : memoryStore;
+const NO_STORAGE_MSG = 'المتصفح يمنع الحفظ في هذا الجهاز، لذلك أُوقف التسجيل حتى لا تضيع بياناتك. افتح اللوحة من أيقونة الشاشة الرئيسية، أو أوقف وضع التصفح الخاص.';
+
+// يمنع أي تسجيل أو تعديل إذا كان الحفظ الدائم غير متاح.
+function requireStorage() {
+  if (canStore) return true;
+  toast(NO_STORAGE_MSG);
+  return false;
+}
 
 let today = todayLocal();
 const loaded = loadState(store, today);
@@ -54,7 +62,11 @@ function render() {
   }
   if (res.ok) renderDistribution($('#chart'), res); else $('#chart').replaceChildren();
   renderFilters($('#filters'), filter, (f) => { filter = f; render(); });
-  renderRounds($('#rounds'), res, filter, { close: openCloseForm, edit: (id) => openRoundForm(id), remove: confirmDeleteRound });
+  renderRounds($('#rounds'), res, filter, {
+    close: (id) => requireStorage() && openCloseForm(id),
+    edit: (id) => requireStorage() && openRoundForm(id),
+    remove: (id) => requireStorage() && confirmDeleteRound(id),
+  });
   $('#outflows-section').hidden = state.outflows.length === 0;
   renderOutflows($('#outflows'), state, confirmDeleteOutflow);
   renderDataPanel();
@@ -75,7 +87,7 @@ function banner(kind, text, actions = []) {
 
 function renderBanners(res) {
   const list = [];
-  if (!canStore) list.push(banner('danger', 'المتصفح يمنع الحفظ في هذا الجهاز. أي بيانات تدخلها ستضيع عند إغلاق الصفحة. افتح اللوحة من أيقونة الشاشة الرئيسية، أو أوقف وضع التصفح الخاص.'));
+  if (!canStore) list.push(banner('danger', NO_STORAGE_MSG));
   if (loadProblems.length) list.push(banner('danger', `توجد مشكلة في البيانات المحفوظة: ${loadProblems.join(' ')}`));
   if (!res.ok && !loadProblems.length) list.push(banner('danger', 'اختل توازن الحسابات، لذلك أُخفيت المؤشرات حتى لا تظهر أرقام غير صحيحة.'));
   if (updateWaiting) {
@@ -103,6 +115,7 @@ function renderBanners(res) {
 // ===== حفظ التغييرات =====
 // كل تغيير يمر من هنا: فحص كامل أولًا، ثم الحفظ، ثم العرض.
 function commit(next, message) {
+  if (!canStore) return [NO_STORAGE_MSG];
   const check = fullCheck(next, today);
   if (!check.ok) return check.problems;
   try {
@@ -238,8 +251,11 @@ function openRoundForm(id) {
     const input = read();
     const items = [];
     if (!editing && isValidDate(input.payDate)) {
-      const avail = balanceAt(state, input.payDate);
-      if (avail > 0) items.push(previewLine('عوائد متاحة لإعادة الاستثمار', money(avail)));
+      const pos = positionAt(state, input.payDate);
+      if (pos.balance > 0) {
+        items.push(previewLine('أرباح متاحة لإعادة الاستثمار', money(pos.profit)));
+        if (pos.capital > 0) items.push(h('div', { class: 'line muted small' }, h('span', {}, 'رأس مالك المسترد في حسابك (ليس من الأرباح)'), h('span', {}, money(pos.capital))));
+      }
     }
     if (input.amount && input.rate !== null) {
       const exp = expectedProfit(input.amount, input.rate);
@@ -252,8 +268,8 @@ function openRoundForm(id) {
       const res = compute(buildNext({ ...input, rate: input.rate ?? 0, months: Number.isInteger(input.months) ? input.months : 1 }), today);
       const r = editing ? res.rounds.find((x) => x.id === editing.id) : res.rounds[res.rounds.length - 1];
       if (r) {
-        items.push(previewLine('من العوائد', money(r.funding.fromReturns)));
-        items.push(previewLine('إضافة من جيبك', money(r.funding.fromPocket)));
+        items.push(previewLine('تمويل الجولة', fundingText(r.funding)));
+        if (!editing) items.push(previewLine('الربح والخسارة بعد الحفظ', signedMoney(res.totals.net)));
       }
     }
     preview.hidden = items.length === 0;
@@ -340,7 +356,7 @@ function openCloseForm(id) {
     if (problems) { formError(form, problems); return; }
     openSheet(
       h('h3', {}, 'أُغلقت الجولة'),
-      h('p', {}, `دخل ${formatMoney(input.amount)} إلى الرصيد المتاح.`),
+      h('p', {}, `دخل ${formatMoney(input.amount)} إلى حسابك الشخصي.`),
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn', onclick: () => openRoundForm() }, 'افتح جولة جديدة'),
         h('button', { type: 'button', class: 'btn secondary', onclick: closeSheet }, 'تم')));
@@ -418,9 +434,12 @@ async function exportBackup() {
   const text = exportPayload(state, today);
   const file = new File([text], backupFileName(), { type: 'application/json' });
   try {
+    let msg;
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: 'نسخة احتياطية: استثماراتي مع وحيد' });
+      msg = 'أُرسلت النسخة. تأكد أنك حفظتها في تطبيق الملفات أو مكان آمن.';
     } else {
+      msg = 'بدأ تنزيل النسخة. تأكد أنها وصلت إلى مجلد التنزيلات.';
       const url = URL.createObjectURL(file);
       const a = h('a', { href: url, download: backupFileName() });
       document.body.append(a);
@@ -428,9 +447,9 @@ async function exportBackup() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
     }
-    markBackedUp(store, today);
+    try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
     render();
-    toast('حُفظت النسخة الاحتياطية');
+    toast(msg);
   } catch (e) {
     if (e && e.name === 'AbortError') return; // ألغى المستخدم المشاركة
     toast('تعذر حفظ الملف. جرّب «نسخ البيانات نصًا».');
@@ -469,17 +488,18 @@ function previewRestore(text) {
     h('h3', {}, 'معاينة النسخة الاحتياطية'),
     h('div', { class: 'preview' },
       previewLine('عدد الجولات', String(t.roundCount)),
-      previewLine('التمويل الشخصي', money(t.personal)),
-      previewLine('صافي الربح المحقق', profitMoney(t.realized)),
-      previewLine('الرصيد المتاح', money(t.balance)),
-      previewLine('الاستثمار الجاري', money(t.current))),
+      previewLine('الربح والخسارة', signedMoney(t.net)),
+      previewLine('ما دفعته من جيبك', money(t.personal)),
+      previewLine('عند وحيد الآن', money(t.current)),
+      previewLine('في حسابك الشخصي', money(t.balance))),
     h('p', { class: 'small muted' }, 'ستحل هذه النسخة محل بياناتك الحالية. تُحفظ نسختك الحالية تلقائيًا، ويمكنك التراجع مرة واحدة.'),
     h('div', { class: 'btn-row' },
       h('button', { type: 'button', class: 'btn', onclick: () => {
+        if (!requireStorage()) return;
         const res = restoreBackup(store, parsed.data);
         if (!res.ok) { toast(res.problems.join(' ')); return; }
         state = parsed.data; loadProblems = [];
-        markBackedUp(store, today);
+        try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
         closeSheet(); render(); toast('استُعيدت البيانات');
       } }, 'استعادة'),
       h('button', { type: 'button', class: 'btn secondary', onclick: closeSheet }, 'إلغاء')));
@@ -543,7 +563,7 @@ $('#theme-btn').addEventListener('click', () => {
   toast(prefs.theme === 'dark' ? 'المظهر الداكن' : prefs.theme === 'light' ? 'المظهر الفاتح' : 'المظهر حسب الجهاز');
 });
 
-$('#new-round-btn').addEventListener('click', () => openRoundForm());
+$('#new-round-btn').addEventListener('click', () => requireStorage() && openRoundForm());
 
 // تحديث الأيام عند العودة إلى التطبيق في يوم جديد.
 document.addEventListener('visibilitychange', () => {
@@ -581,3 +601,6 @@ if (navigator.storage && navigator.storage.persist) {
 }
 
 render();
+// نجح التشغيل: نزيل رسالة التحميل.
+document.getElementById('boot')?.remove();
+window.__wahidBooted = true;
