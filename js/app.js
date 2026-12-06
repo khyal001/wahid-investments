@@ -15,7 +15,7 @@ import {
   renderRounds, renderOutflows, roundNumbers, roundTitle, toast,
 } from './ui.js';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
@@ -563,6 +563,10 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     };
     if (reg.waiting && navigator.serviceWorker.controller) { updateWaiting = reg.waiting; render(); }
     reg.addEventListener('updatefound', () => reg.installing && watch(reg.installing));
+    // التحقق من وجود تحديث كلما عاد المستخدم إلى اللوحة.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
   }).catch(() => { /* اللوحة تعمل دون التخزين المؤقت */ });
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {

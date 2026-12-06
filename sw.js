@@ -1,6 +1,7 @@
 // عامل الخدمة: يخزّن ملفات الصفحة فقط لتعمل دون إنترنت. لا يلمس بياناتك المالية.
-// عند أي تحديث للملفات يُرفع رقم الإصدار هنا حتى تصل النسخة الجديدة.
-const VERSION = 'v1.0.1';
+// الشبكة أولًا: مع وجود إنترنت تُجلب أحدث نسخة دائمًا، ودونه تُعرض النسخة المخزنة.
+// يُرفع رقم الإصدار عند كل تحديث حتى يُستبدل عامل الخدمة القديم.
+const VERSION = 'v1.0.2';
 const CACHE = `wahid-investments-${VERSION}`;
 const FILES = [
   './',
@@ -20,7 +21,11 @@ const FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((cache) => cache.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -39,12 +44,15 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) {
-        const copy = res.clone();
-        caches.open(CACHE).then((cache) => cache.put(req, copy));
-      }
-      return res;
-    }).catch(() => caches.match('./index.html'))),
+    fetch(req, { cache: 'no-cache' })
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req, { ignoreSearch: true })
+        .then((hit) => hit || caches.match('./index.html'))),
   );
 });
