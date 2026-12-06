@@ -26,7 +26,10 @@
           <p class="muted" id="today-label"></p>
         </div>
       </div>
-      <button type="button" class="icon-btn" id="theme-btn" aria-label="تغيير المظهر">◐</button>
+      <div class="top-actions">
+        <button type="button" class="btn top-new" id="new-round-btn" aria-label="جولة جديدة">+ جولة</button>
+        <button type="button" class="icon-btn" id="theme-btn" aria-label="تغيير المظهر">◐</button>
+      </div>
     </header>
 
     <div id="banners" aria-live="polite"></div>
@@ -44,7 +47,7 @@
 
       <section class="panel" aria-labelledby="chart-title">
         <div class="section-head">
-          <h2 id="chart-title">تطور الاستثمار</h2>
+          <h2 id="chart-title">توزيع أموالك</h2>
         </div>
         <div id="chart"></div>
       </section>
@@ -78,7 +81,6 @@
       </footer>
     </main>
 
-    <button type="button" class="fab" id="new-round-btn">+ جولة جديدة</button>
   </div>
 
   <dialog id="sheet" class="sheet" aria-modal="true">

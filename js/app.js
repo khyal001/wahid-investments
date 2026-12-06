@@ -11,11 +11,11 @@ import {
 import { parseMoney, parseRate, expectedProfit, formatMoney, moneyToInput, rateToInput } from './money.js';
 import { addMonths, diffDays, todayLocal, isValidDate } from './dates.js';
 import {
-  h, formatDate, money, profitMoney, diffMoney, daysText, renderSummary, renderMore, renderChart, renderFilters,
+  h, formatDate, money, signedMoney, profitMoney, diffMoney, daysText, renderSummary, renderMore, renderDistribution, renderFilters,
   renderRounds, renderOutflows, roundNumbers, roundTitle, toast,
 } from './ui.js';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.1.0';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
@@ -52,7 +52,7 @@ function render() {
       h('span', { class: 'card-note' }, 'توجد مشكلة في البيانات تمنع حسابًا صحيحًا. صدّر نسخة احتياطية الآن، ثم راجع الجولات أو المبالغ الخارجة.')));
     $('#more').hidden = true;
   }
-  renderChart($('#chart'), res, today);
+  if (res.ok) renderDistribution($('#chart'), res); else $('#chart').replaceChildren();
   renderFilters($('#filters'), filter, (f) => { filter = f; render(); });
   renderRounds($('#rounds'), res, filter, { close: openCloseForm, edit: (id) => openRoundForm(id), remove: confirmDeleteRound });
   $('#outflows-section').hidden = state.outflows.length === 0;
@@ -185,7 +185,7 @@ function confirmImpact({ title, intro, next, message, danger, confirmLabel = 'ت
   body.push(changes.length
     ? h('div', { class: 'impact' }, h('p', { class: 'small muted' }, 'أثر التغيير على المؤشرات:'),
       changes.map((c) => h('div', { class: 'line' }, h('span', {}, c.label),
-        h('span', {}, 'من ', money(c.from), ' إلى ', money(c.to)))))
+        h('span', {}, 'من ', signedMoney(c.from), ' إلى ', signedMoney(c.to)))))
     : h('p', { class: 'small muted' }, 'لن تتغير المؤشرات الرئيسية.'));
   body.push(h('div', { class: 'btn-row' },
     h('button', { type: 'button', class: danger ? 'btn danger' : 'btn', onclick: () => {

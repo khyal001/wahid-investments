@@ -1,6 +1,6 @@
 // أدوات العرض. كل النصوص تُكتب عبر textContent، فلا تُفسَّر أي ملاحظة كشيفرة.
 import { formatMoney, formatRate } from './money.js';
-import { toDayNumber, fromDayNumber, formatDateAr } from './dates.js';
+import { formatDateAr } from './dates.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -70,33 +70,42 @@ export function monthsText(n) {
 
 // ===== الملخص =====
 
+// مبلغ بإشارة صريحة (سالب أو موجب)، معزول الاتجاه حتى لا تنقلب الإشارة.
+export function signedMoney(v) {
+  const sign = v < 0 ? '−' : v > 0 ? '+' : '';
+  return h('span', { class: `num ${signedClass(v)}` },
+    h('bdi', { dir: 'ltr' }, sign + formatMoney(Math.abs(v), { withUnit: false })), ' ريال');
+}
+
 export function renderSummary(container, res) {
   const t = res.totals;
   const pct = Math.round(t.coverage * 100);
+  let caption;
+  if (t.personal === 0 && t.roundCount === 0) caption = 'سجّل أول جولة لتبدأ المتابعة.';
+  else if (t.net < 0) caption = `ما زال ${formatMoney(-t.net)} من رأس مالك لم يرجع إليك. يصبح الرقم موجبًا بعد أن يعود رأس مالك كاملًا.`;
+  else if (t.net === 0) caption = 'استرددت رأس مالك بالضبط، ولا ربح في يدك بعد.';
+  else caption = 'استرددت رأس مالك كاملًا، وهذا ربح في يدك.';
+
   container.replaceChildren(
     h('div', { class: 'card hero' },
-      h('span', { class: 'card-label' }, 'المتبقي لاسترداد رأس مالك'),
-      h('span', { class: 'card-value' }, money(t.exposed)),
-      h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'نسبة تغطية رأس المال' },
-        h('span', { style: `width:${pct}%` })),
-      h('span', { class: 'card-note' },
-        t.personal === 0 ? 'لم تدفع شيئًا من جيبك بعد.'
-          : t.exposed === 0 ? `استرددت رأس مالك بالكامل (${formatMoney(t.personal)})، وما تستثمره الآن من العوائد.`
-            : `استرددت ${pct}% من ${formatMoney(t.personal)} دفعتها من جيبك.`)),
+      h('span', { class: 'card-label' }, 'الربح والخسارة (ريال)'),
+      h('span', { class: `card-value ${signedClass(t.net)}` },
+        h('bdi', { dir: 'ltr' }, (t.net < 0 ? '−' : t.net > 0 ? '+' : '') + formatMoney(Math.abs(t.net), { withUnit: false }))),
+      h('span', { class: 'card-note' }, caption),
+      t.personal > 0 ? h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'نسبة استرداد رأس المال' },
+        h('span', { style: `width:${pct}%` })) : null,
+      t.personal > 0 ? h('span', { class: 'card-note' }, `استرددت ${pct}% من ${formatMoney(t.personal)} دفعتها من جيبك.`) : null),
     h('div', { class: 'card' },
-      h('span', { class: 'card-label' }, 'صافي الربح المحقق'),
-      h('span', { class: 'card-value' }, profitMoney(t.realized)),
-      h('span', { class: 'card-note' }, t.losses > 0 ? `منها خسائر ${formatMoney(t.losses)}` : 'من الجولات المغلقة فقط')),
-    h('div', { class: 'card' },
-      h('span', { class: 'card-label' }, 'عوائد لم يُعَد استثمارها'),
-      h('span', { class: 'card-value' }, money(t.balance)),
-      h('span', { class: 'card-note' }, 'حوالات استلمتها ولم تضعها في جولة')),
-    h('div', { class: 'card hero-wide', style: 'grid-column: 1 / -1' },
-      h('span', { class: 'card-label' }, t.openCount ? `الاستثمار الجاري (${roundsCountText(t.openCount)})` : 'الاستثمار الجاري'),
+      h('span', { class: 'card-label' }, 'عند وحيد الآن'),
       h('span', { class: 'card-value' }, money(t.current)),
-      t.current > 0
-        ? h('span', { class: 'card-note' }, `من العوائد ${formatMoney(t.openFromReturns)}، ومن جيبك ${formatMoney(t.openFromPocket)}`)
-        : h('span', { class: 'card-note' }, 'لا توجد جولات مفتوحة')),
+      h('span', { class: 'card-note' }, t.current > 0
+        ? `منها رأس مالك ${formatMoney(t.capitalAtWahid)}، وأرباح أعدت استثمارها ${formatMoney(t.profitAtWahid)}.`
+        : 'لا توجد جولات مفتوحة.'),
+      t.current > 0 ? h('span', { class: 'card-note risk' }, 'معرّضة للخطر حتى تعود إليك') : null),
+    h('div', { class: 'card' },
+      h('span', { class: 'card-label' }, 'في يدك'),
+      h('span', { class: 'card-value' }, money(t.balance)),
+      h('span', { class: 'card-note' }, 'حوالات استلمتها ولم تُعِد استثمارها.')),
   );
 }
 
@@ -107,86 +116,65 @@ export function renderMore(container, res, meta) {
       h('div', { class: 'metric-text' }, h('span', {}, label), h('span', { class: 'small muted' }, explain)),
       h('span', { class: 'metric-value' }, valueNode));
   container.replaceChildren(...[
-    item('أرباح فوق رأس مالك', 'ما رجع إليك زيادة على كل ما دفعته من جيبك.', money(t.surplus, t.surplus > 0 ? 'pos' : '')),
-    t.out > 0 ? item('مجموع ما خرج من الاستثمار', 'مبالغ مسجلة في إصدار سابق.', money(t.out)) : null,
-    item('التمويل الشخصي الإجمالي', 'كل ما دفعته من جيبك منذ البداية.', money(t.personal)),
-    item(h('span', {}, 'الربح المتوقع للجولات المفتوحة', h('span', { class: 'tag-expected' }, 'متوقع')), 'تقدير فقط، ولا يدخل في أي رقم محقق.', money(t.expectedOpenProfit)),
+    item('أرباح الجولات المغلقة', t.realized > 0
+      ? `منها في يدك ${formatMoney(t.surplus)}، وما زال عند وحيد ${formatMoney(t.profitAtWahid)}.`
+      : 'مجموع نتائج الجولات المغلقة.', profitMoney(t.realized)),
+    item('ما دفعته من جيبك', 'كل ما دفعته من مالك الخاص منذ البداية.', money(t.personal)),
+    item(h('span', {}, 'الربح المتوقع للجولات المفتوحة', h('span', { class: 'tag-expected' }, 'متوقع')), 'تقدير فقط، ولا يدخل في أي رقم آخر.', money(t.expectedOpenProfit)),
     item('الخسائر المتراكمة', 'مجموع خسائر الجولات المغلقة.', money(t.losses, t.losses > 0 ? 'neg' : '')),
     item('جولات تجاوزت المدة المتوقعة', 'من الجولات المفتوحة حاليًا.', h('span', { class: 'num' }, String(t.overdueCount))),
+    t.out > 0 ? item('مجموع ما خرج من الاستثمار', 'مبالغ مسجلة في إصدار سابق.', money(t.out)) : null,
     item('آخر نسخة احتياطية', 'تحفظ بياناتك من الضياع.', meta.lastBackup ? formatDate(meta.lastBackup) : 'لم تُنشأ بعد'),
   ].filter(Boolean));
 }
 
-// ===== الرسم البياني =====
+// ===== توزيع الأموال =====
 
-export function renderChart(container, res, today) {
-  const pts = res.timeline.slice();
-  if (pts.length === 0) {
-    container.replaceChildren(h('p', { class: 'empty' }, 'سيظهر الرسم بعد تسجيل أول جولة.'));
+function pctText(v, total) {
+  if (total <= 0) return '0%';
+  const p = (v / total) * 100;
+  return `${p < 10 && p > 0 ? p.toFixed(1) : Math.round(p)}%`;
+}
+
+function stackedBar(title, segs) {
+  const total = segs.reduce((s, x) => s + Math.max(0, x.value), 0);
+  if (total <= 0) return null;
+  return h('div', { class: 'dist' },
+    h('div', { class: 'dist-title' }, title),
+    h('div', { class: 'dist-bar', role: 'img', 'aria-label': segs.map((x) => `${x.label} ${pctText(x.value, total)}`).join('، ') },
+      segs.filter((x) => x.value > 0).map((x) =>
+        h('span', { class: `seg ${x.cls}`, style: `flex-grow:${x.value}`, title: `${x.label}: ${formatMoney(x.value)}` }))),
+    h('div', { class: 'dist-rows' },
+      segs.map((x) => h('div', { class: 'dist-row' },
+        h('span', {}, h('i', { class: `sw ${x.cls}` }), x.label),
+        h('span', { class: 'dist-val' }, money(x.value), h('span', { class: 'muted' }, ` (${pctText(x.value, total)})`))))));
+}
+
+export function renderDistribution(container, res) {
+  const t = res.totals;
+  if (t.roundCount === 0) {
+    container.replaceChildren(h('p', { class: 'empty' }, 'سيظهر التوزيع بعد تسجيل أول جولة.'));
     return;
   }
-  const last = pts[pts.length - 1];
-  if (last.date < today) pts.push({ ...last, date: today });
-  if (pts.length === 1) pts.push({ ...pts[0], date: fromDayNumber(toDayNumber(pts[0].date) + 1) });
-
-  const W = 640, H = 240, L = 58, R = 12, T = 12, B = 30;
-  const x0 = toDayNumber(pts[0].date), x1 = toDayNumber(pts[pts.length - 1].date);
-  const series = [
-    { key: 'personal', label: 'التمويل الشخصي التراكمي', color: 'var(--purple)' },
-    { key: 'realized', label: 'صافي الربح المحقق', color: 'var(--good)' },
-    { key: 'current', label: 'الاستثمار الجاري', color: 'var(--muted)', dash: '5 4' },
-  ];
-  let min = 0, max = 0;
-  for (const p of pts) for (const s of series) { min = Math.min(min, p[s.key]); max = Math.max(max, p[s.key]); }
-  if (max === min) max = min + 100;
-  const nice = niceStep((max - min) / 4);
-  min = Math.floor(min / nice) * nice;
-  max = Math.ceil(max / nice) * nice;
-  const sx = (d) => L + ((toDayNumber(d) - x0) / Math.max(1, x1 - x0)) * (W - L - R);
-  const sy = (v) => T + (1 - (v - min) / (max - min)) * (H - T - B);
-
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const S = (tag, attrs, text) => {
-    const el = document.createElementNS(svgNS, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    if (text !== undefined) el.textContent = text;
-    return el;
-  };
-  const svg = S('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': 'تطور التمويل الشخصي والربح المحقق والاستثمار الجاري عبر الزمن', direction: 'ltr' });
-  for (let v = min; v <= max + 1; v += nice) {
-    svg.append(S('line', { x1: L, x2: W - R, y1: sy(v), y2: sy(v), class: 'grid' }));
-    svg.append(S('text', { x: L - 6, y: sy(v) + 4, 'text-anchor': 'end' }, shortMoney(v)));
+  const parts = [];
+  parts.push(t.realized >= 0
+    ? stackedBar('مكونات أموالك', [
+      { label: 'رأس مالك', value: t.personal, cls: 's1' },
+      { label: 'أرباح الجولات المغلقة', value: t.realized, cls: 's2' }])
+    : stackedBar('مكونات أموالك', [
+      { label: 'الباقي من رأس مالك', value: t.personal + t.realized, cls: 's1' },
+      { label: 'خسائر', value: -t.realized, cls: 'sloss' }]));
+  parts.push(stackedBar('أين أموالك الآن', [
+    { label: 'عند وحيد', value: t.current, cls: 's1' },
+    { label: 'في يدك', value: t.balance, cls: 's3' }]));
+  const lr = res.lastRound;
+  if (lr) {
+    const numbers = roundNumbers(res.rounds);
+    parts.push(stackedBar(`تمويل آخر جولة: ${roundTitle(lr, numbers)}`, [
+      { label: 'زيادة من جيبك', value: lr.funding.fromPocket, cls: 's1' },
+      { label: 'من العوائد السابقة', value: lr.funding.fromReturns, cls: 's3' }]));
   }
-  svg.append(S('text', { x: L, y: H - 8, 'text-anchor': 'start' }, formatDate(pts[0].date)));
-  svg.append(S('text', { x: W - R, y: H - 8, 'text-anchor': 'end' }, formatDate(pts[pts.length - 1].date)));
-  for (const s of series) {
-    // خط متدرج: القيمة ثابتة حتى الحدث التالي
-    let d = '';
-    pts.forEach((p, i) => {
-      const x = sx(p.date), y = sy(p[s.key]);
-      if (i === 0) d += `M${x},${y}`;
-      else d += `H${x}V${y}`;
-    });
-    svg.append(S('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2.5, 'stroke-dasharray': s.dash || 'none', 'stroke-linejoin': 'round' }));
-  }
-  const legend = h('div', { class: 'legend' },
-    series.map((s) => h('span', {}, h('i', { style: `background:${s.color}` }), s.label)));
-  container.replaceChildren(svg, legend);
-}
-
-function niceStep(raw) {
-  const pow = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1))));
-  for (const m of [1, 2, 2.5, 5, 10]) if (m * pow >= raw) return m * pow;
-  return 10 * pow;
-}
-
-function shortMoney(halalas) {
-  const v = halalas / 100;
-  const abs = Math.abs(v);
-  const sign = v < 0 ? '−' : '';
-  if (abs >= 1e6) return `${sign}${+(abs / 1e6).toFixed(1)}M`;
-  if (abs >= 1e3) return `${sign}${+(abs / 1e3).toFixed(1)}K`;
-  return `${sign}${abs}`;
+  container.replaceChildren(...parts.filter(Boolean));
 }
 
 // ===== الجولات =====

@@ -283,5 +283,49 @@ test('21. تعديل مبلغ جولة مفتوحة يحدّث كل شيء', () 
   expectTotals(s3, { current: 5000, balance: 0, personal: 2000, openFromReturns: 4000, openFromPocket: 1000 });
 });
 
+console.log('الربح والخسارة كما وصفه المستخدم:');
+
+test('22. السيناريو الحقيقي: سالب ما دام المال عند وحيد', () => {
+  let s = addRound(emptyState(), { amount: 480000, rate: 1200, payDate: '2026-07-13', months: 3 });
+  s = closeRound(s, s.rounds[0].id, { amount: 537602, date: '2026-11-21' });
+  s = addRound(s, { amount: 1200000, rate: 3900, payDate: '2026-11-22', months: 4 });
+  let t = compute(s, TODAY).totals;
+  assert.equal(t.net, -1142398);
+  assert.equal(t.capitalAtWahid, 1142398);
+  assert.equal(t.profitAtWahid, 57602);
+  assert.equal(t.current, 1200000);
+  // إغلاق الجولة بالمردود المتوقع: يصبح موجبًا
+  s = closeRound(s, s.rounds[1].id, { amount: 1668000, date: '2026-12-06' });
+  t = compute(s, TODAY).totals;
+  assert.equal(t.net, 525602);
+  assert.equal(t.current, 0);
+  // جولة جديدة بـ 3,000 من العوائد: ينقص الربح بقيمتها
+  s = addRound(s, { amount: 300000, rate: 1000, payDate: '2026-12-06', months: 2 });
+  t = compute(s, TODAY).totals;
+  assert.equal(t.net, 225602);
+  assert.equal(t.profitAtWahid, 300000);
+  assert.equal(t.capitalAtWahid, 0);
+});
+
+test('23. الربح والخسارة مع خسارة جولة', () => {
+  const { s } = build([
+    { open: 1000, date: '2026-01-01' },
+    { round: 0, close: 800, date: '2026-03-01' },
+    { open: 500, date: '2026-03-05' },
+  ]);
+  const t = compute(s, TODAY).totals;
+  assert.equal(t.net, R(-700));
+  assert.equal(t.capitalAtWahid, R(500));
+  assert.equal(t.profitAtWahid, 0);
+});
+
+test('24. المكونات تتطابق: أرباح الجولات = في اليد + عند وحيد', () => {
+  const { s } = build(BASIC);
+  const t = compute(s, TODAY).totals;
+  assert.equal(t.net, R(1500));
+  assert.equal(t.realized, t.surplus + t.profitAtWahid);
+  assert.equal(compute(s, TODAY).lastRound.amount, R(1500));
+});
+
 console.log(`\nالنتيجة: ${passed} ناجح، ${failures.length} فاشل`);
 if (failures.length) process.exit(1);

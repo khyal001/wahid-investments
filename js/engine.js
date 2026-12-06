@@ -77,18 +77,26 @@ export function compute(state, today) {
 
   const exposed = Math.max(0, personal - balance - out);
   const surplus = Math.max(0, balance + out - personal);
+  // الربح والخسارة: ما رجع إلى يدك ناقص ما دفعته من جيبك. سالب ما دام رأس المال عند وحيد.
+  const net = balance + out - personal;
+  // تقسيم ما عند وحيد الآن: جزء من رأس مالك، والباقي أرباح أعدت استثمارها.
+  const capitalAtWahid = Math.min(current, exposed);
+  const profitAtWahid = current - capitalAtWahid;
+  const lastRound = rounds.slice().sort((a, b) =>
+    (a.payDate < b.payDate ? 1 : a.payDate > b.payDate ? -1 : b.seq - a.seq))[0] || null;
   const balanced = personal + realized === current + balance + out;
   if (!balanced) errors.push({ code: 'unbalanced' });
 
   return {
     totals: {
       personal, realized, losses, balance, out, current,
-      openFromReturns, openFromPocket, exposed, surplus,
+      openFromReturns, openFromPocket, exposed, surplus, net, capitalAtWahid, profitAtWahid,
       expectedOpenProfit, overdueCount,
       openCount: openRounds.length, roundCount: rounds.length,
       coverage: personal > 0 ? Math.min(1, (personal - exposed) / personal) : 0,
     },
     rounds,
+    lastRound,
     timeline,
     errors,
     ok: errors.length === 0,
@@ -241,11 +249,11 @@ export function deleteOutflow(state, id) {
 
 // يقارن المؤشرات الرئيسية قبل التغيير وبعده لعرض أثره.
 const IMPACT_KEYS = [
-  ['personal', 'التمويل الشخصي'],
-  ['exposed', 'المتبقي لاسترداد رأس مالك'],
-  ['realized', 'صافي الربح المحقق'],
-  ['balance', 'عوائد لم يُعَد استثمارها'],
-  ['current', 'الاستثمار الجاري'],
+  ['net', 'الربح والخسارة'],
+  ['personal', 'ما دفعته من جيبك'],
+  ['current', 'عند وحيد الآن'],
+  ['balance', 'في يدك'],
+  ['realized', 'أرباح الجولات المغلقة'],
 ];
 
 export function impactOf(before, after) {
