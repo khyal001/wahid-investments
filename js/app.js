@@ -15,7 +15,7 @@ import {
   renderRounds, renderOutflows, roundNumbers, roundTitle, toast, fundingText,
 } from './ui.js';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const $ = (sel) => document.querySelector(sel);
 
 // ===== الحالة =====
@@ -460,30 +460,54 @@ function noteBackedUp() {
   try { markBackedUp(store, today); } catch { /* التذكير غير أساسي */ }
 }
 
+// تنزيل الملف مباشرة (يعمل حين لا تتوفر المشاركة أو تفشل).
+function downloadFile(file) {
+  const url = URL.createObjectURL(file);
+  const a = h('a', { href: url, download: file.name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// حفظ النسخة الاحتياطية:
+// 1) مشاركة ملف JSON كما هو (الطريق المعتاد في الآيفون، ولم يتغير).
+// 2) إن رفض المتصفح نوع JSON (بعض متصفحات أندرويد) نشارك الملف نفسه كنص .txt.
+// 3) إن تعذرت المشاركة أو فشلت لأي سبب غير إلغائك لها، يُنزَّل الملف مباشرة.
+let shareError = null;
 async function exportBackup() {
+  shareError = null;
   const text = backupText();
-  const file = new File([text], backupFileName(), { type: 'application/json' });
-  try {
-    let msg;
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: 'نسخة احتياطية: استثماراتي مع وحيد' });
+  const base = backupFileName().replace(/\.json$/, '');
+  const jsonFile = new File([text], `${base}.json`, { type: 'application/json' });
+  const txtFile = new File([text], `${base}.txt`, { type: 'text/plain' });
+  const canShareFile = (f) => {
+    try { return !!(navigator.canShare && navigator.canShare({ files: [f] })); } catch { return false; }
+  };
+  const shareFile = canShareFile(jsonFile) ? jsonFile : canShareFile(txtFile) ? txtFile : null;
+  let msg;
+  if (shareFile) {
+    try {
+      await navigator.share({ files: [shareFile], title: 'نسخة احتياطية: استثماراتي مع وحيد' });
       msg = 'أُرسلت النسخة. تأكد أنك حفظتها في تطبيق الملفات أو مكان آمن.';
-    } else {
-      msg = 'بدأ تنزيل النسخة. تأكد أنها وصلت إلى مجلد التنزيلات.';
-      const url = URL.createObjectURL(file);
-      const a = h('a', { href: url, download: backupFileName() });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // ألغيت المشاركة بنفسك
+      shareError = e && e.name ? e.name : 'unknown';
     }
-    noteBackedUp();
-    render();
-    toast(msg);
-  } catch (e) {
-    if (e && e.name === 'AbortError') return; // ألغى المستخدم المشاركة
-    toast('تعذر حفظ الملف. جرّب «نسخ البيانات نصًا».');
   }
+  if (!msg) {
+    try {
+      downloadFile(jsonFile);
+      msg = 'بدأ تنزيل النسخة. تأكد أنها وصلت إلى مجلد التنزيلات.';
+    } catch (e) {
+      const name = (e && e.name) || shareError || 'unknown';
+      toast(`تعذر حفظ الملف (${name}). استخدم «نسخ البيانات نصًا» بدلًا منه.`);
+      return;
+    }
+  }
+  noteBackedUp();
+  render();
+  toast(msg);
 }
 
 async function copyBackupText() {
@@ -546,7 +570,7 @@ function openPasteRestore() {
 }
 
 function renderDataPanel() {
-  const fileInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  const fileInput = h('input', { type: 'file', accept: '.json,application/json,.txt,text/plain', hidden: true });
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files[0];
     if (f) previewRestore(await f.text());
