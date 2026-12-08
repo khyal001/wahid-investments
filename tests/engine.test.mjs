@@ -328,7 +328,7 @@ test('24. المكونات تتطابق: أرباح الجولات = في الي
   assert.equal(compute(s, TODAY).lastRound.amount, R(1500));
 });
 
-test('25. التمويل من ثلاثة مصادر: خطتك القادمة بـ 20,000', () => {
+test('25. التمويل من ثلاثة مصادر: جولة أكبر من الأرباح', () => {
   let s = addRound(emptyState(), { amount: 480000, rate: 1200, payDate: '2026-07-13', months: 3 });
   s = closeRound(s, s.rounds[0].id, { amount: 537602, date: '2026-11-21' });
   s = addRound(s, { amount: 1200000, rate: 3900, payDate: '2026-11-22', months: 4 });
